@@ -276,3 +276,97 @@ EXT_CARD_INFO:
     PrintLn "=> ERROR: P1=0..16320, P2=0 common or 1 attribute"
     jmp EOT_AND_WAIT
     even
+
+
+; CardDump P1=aligned card byte offset, P2=plane (0 common, 1 attribute).
+; 256 bytes/page: 16 rows of 16 bytes, under 2048 host output words.
+; Low lane only; CardInfo remains available for raw 16-bit inspection.
+    global EXT_CARD_DUMP
+EXT_CARD_DUMP:
+    move.l (BRICO_COMMAND_PARAM_1).l,d5
+    cmpi.l #$3F00,d5
+    bhi .bad
+    move.l d5,d0
+    andi.l #$FF,d0
+    bne .bad
+    move.l (BRICO_COMMAND_PARAM_2).l,d7
+    cmpi.l #1,d7
+    bhi .bad
+    move.b REG_STATUS_B,d0
+    andi.b #$30,d0
+    bne .absent
+    move.b d0,REG_CRDLOCK1
+    move.b d0,REG_CRDLOCK2
+    move.b d0,REG_CRDNORMAL
+    tst.l d7
+    beq .common
+    move.b d0,REG_CRDREGSEL
+    PrintLn "ATTRIBUTE - low byte"
+    bra .begin
+.common:
+    PrintLn "COMMON - low byte"
+.begin:
+    add.l d5,d5
+    addi.l #MEMCARD_BASE,d5
+    movea.l d5,a4
+    moveq #15,d5
+.row:
+    move.l a4,d0
+    JsrA6 printLong
+    Print " : "
+    moveq #15,d7
+.byte:
+    WatchDog
+    move.b REG_STATUS_B,d0
+    andi.b #$30,d0
+    bne .removed
+    move.w (a4),d6
+    nop
+    nop
+    cmp.w (a4),d6
+    bne .unstable
+    addq.l #2,a4
+    moveq #0,d0
+    move.b d6,d0
+    lsr.b #4,d0
+    lea .digits(pc),a3
+    move.b (a3,d0.w),d0
+    PortWriteD0
+    moveq #0,d0
+    move.b d6,d0
+    andi.b #15,d0
+    move.b (a3,d0.w),d0
+    PortWriteD0
+    Print " "
+    cmpi.w #8,d7
+    bne .next
+    Print " "
+.next:
+    dbra d7,.byte
+    PrintLn ""
+    dbra d5,.row
+    move.b REG_STATUS_B,d0
+    andi.b #$30,d0
+    bne .removed
+    move.b d0,REG_CRDNORMAL
+    PrintLn "=> INFO: 256 bytes read"
+    jmp EOT_AND_WAIT
+.removed:
+    move.b d0,REG_CRDNORMAL
+    PrintLn ""
+    PrintLn "=> CHECK: card removed"
+    jmp EOT_AND_WAIT
+.unstable:
+    move.b d0,REG_CRDNORMAL
+    PrintLn ""
+    PrintLn "=> CHECK: unstable read"
+    jmp EOT_AND_WAIT
+.absent:
+    PrintLn "=> N/A: card absent or partially inserted"
+    jmp EOT_AND_WAIT
+.bad:
+    PrintLn "=> ERROR: P1=$0000..$3F00 step $100; P2=0 or 1"
+    jmp EOT_AND_WAIT
+.digits:
+    dc.b "0123456789ABCDEF"
+    even
