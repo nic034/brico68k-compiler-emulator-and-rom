@@ -2100,7 +2100,7 @@ def _make_neo():
             if card_common is not None and not lsb_only:
                 offset = (a - 0x800000) >> 1  # card A0 = 68000 A1
                 if latch[4]:
-                    return 0xFF00 | card_common[offset & 0x7FF]
+                    return 0xFF00 | card_common[offset % len(card_common)]
                 if offset % 2 == 0 and offset // 2 < len(card_cis):
                     return 0xFF00 | card_cis[offset // 2]
             return 0xFFFF
@@ -2636,6 +2636,16 @@ class Core:
         if self.lib.neo_cart_load(cart.mode, data, len(cart.data)) != 0:
             raise ValueError(f"cartridge refused by the core ({len(cart.data)} bytes)")
         self.cart = cart
+
+    def load_card_image(self, common, cis=b""):
+        if len(common) not in (2048, 4096, 8192, 16384):
+            raise ValueError("Unsupported SRAM capacity")
+        if self.kind != "python" and len(common) != 2048:
+            raise ValueError("Larger cards require the Python core; C ABI remains 2 KiB")
+        loader = getattr(self.lib, "neo_load_card", None)
+        if loader is None:
+            raise ValueError("Core does not support memory cards")
+        loader(bytes(common), bytes(cis), len(cis))
 
     def load_card(self, profile):
         loader = getattr(self.lib, "neo_load_card", None)
@@ -4794,6 +4804,214 @@ def main_gui(rom_arg=None):
     # Settings tab
     cartf = ttk.Frame(nb, style="Card.TFrame", padding=14); nb.add(cartf, text="Cartridge")
     sett = ttk.Frame(nb, style="Card.TFrame", padding=14); nb.add(sett, text="Settings")
+
+    # Memory card image editor: independent of the emulated console.
+    from tkinter import messagebox
+    import os
+    import tempfile
+    from pathlib import Path
+    mc = ttk.Frame(nb, style="Card.TFrame", padding=10)
+    nb.add(mc, text="Memory Card")
+    mc_state = {"data": bytearray(), "original": b"", "path": None}
+    mc_status = tk.StringVar(value="Open a raw SRAM image or read a reader-exposed file.")
+    mc_offset = tk.StringVar(value="0000")
+    mc_value = tk.StringVar()
+    mc_bar = ttk.Frame(mc); mc_bar.pack(fill="x")
+    mc_view = ttk.Frame(mc); mc_view.pack(fill="both", expand=True, pady=8)
+    mc_text = tk.Text(mc_view, font=("Consolas", 10), wrap="none", width=78, height=20)
+    mc_scroll = ttk.Scrollbar(mc_view, command=mc_text.yview)
+    mc_text.configure(yscrollcommand=mc_scroll.set)
+    mc_scroll.pack(side="right", fill="y"); mc_text.pack(side="left", fill="both", expand=True)
+    mc_text.tag_configure("changed", foreground="#d02020")
+    mc_text.configure(state="disabled")
+    def mc_refresh():
+        pos = mc_text.yview()[0]
+        mc_text.configure(state="normal"); mc_text.delete("1.0", "end")
+        data, original = mc_state["data"], mc_state["original"]
+        mc_text.insert("end", "OFFSET    00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F   ASCII\n")
+        for off in range(0, len(data), 16):
+            row = data[off:off+16]
+            mc_text.insert("end", f"{off:08X}  ")
+            for j, v in enumerate(row):
+                if j == 8: mc_text.insert("end", " ")
+                mc_text.insert("end", f"{v:02X}", "changed" if v != original[off+j] else ())
+                mc_text.insert("end", " ")
+            mc_text.insert("end", "  ")
+            for j, v in enumerate(row):
+                mc_text.insert("end", chr(v) if 32 <= v <= 126 else ".", "changed" if v != original[off+j] else ())
+            mc_text.insert("end", "\n")
+        mc_text.configure(state="disabled"); mc_text.yview_moveto(pos)
+        changed = sum(a != b for a,b in zip(data, original))
+        mc_status.set(f"{len(data)} bytes | {changed} modified | CPU base 00800000, stride 2")
+    def mc_discard():
+        return bytes(mc_state["data"]) == mc_state["original"] or messagebox.askyesno("Memory Card", "Discard unsaved edits?")
+    def mc_open():
+        if not mc_discard(): return
+        name = filedialog.askopenfilename(title="Raw SRAM dump / reader-exported image", filetypes=[("Raw card images", "*.neo *.bin *.img *.sav"), ("All files", "*")])
+        if not name: return
+        try:
+            with open(name, "rb") as stream: data = stream.read(16385)
+            if len(data) not in (2048,4096,8192,16384): raise ValueError("Expected raw 2/4/8/16 KiB SRAM image; no container or ATA disk image.")
+            mc_state.update(data=bytearray(data), original=data, path=name)
+            mc_refresh()
+        except (OSError, ValueError) as exc: messagebox.showerror("Memory Card", str(exc))
+    def mc_edit():
+        try:
+            off = int(mc_offset.get(),16); value = bytes.fromhex(mc_value.get())
+            if not value or off < 0 or off+len(value)>len(mc_state["data"]): raise ValueError("Edit outside image")
+            mc_state["data"][off:off+len(value)] = value
+            mc_refresh()
+        except ValueError as exc: messagebox.showerror("Memory Card", str(exc))
+    def mc_save():
+        if not mc_state["data"]: return
+        name = filedialog.asksaveasfilename(title="Save raw image (not physical card)", defaultextension=".neo")
+        if not name: return
+        tmp = None
+        try:
+            target = Path(name)
+            if mc_state["path"] and target.resolve() == Path(mc_state["path"]).resolve():
+                raise ValueError("Save to a new file to preserve the original dump.")
+            if os.name == "nt" and str(target).startswith(("\\\\.\\", "\\\\?\\")):
+                raise ValueError("Device paths are not supported for writing.")
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
+                tmp = out.name; out.write(mc_state["data"]); out.flush(); os.fsync(out.fileno())
+            os.replace(tmp, target); tmp = None
+            mc_state.update(original=bytes(mc_state["data"]), path=name); mc_refresh()
+        except (OSError, ValueError) as exc: messagebox.showerror("Memory Card", str(exc))
+        finally:
+            if tmp and os.path.exists(tmp): os.unlink(tmp)
+    def mc_revert():
+        mc_state["data"] = bytearray(mc_state["original"]); mc_refresh()
+    ttk.Button(mc_bar, text="Open dump / reader file", command=mc_open).pack(side="left")
+    ttk.Button(mc_bar, text="Save as", command=mc_save).pack(side="left", padx=4)
+    ttk.Button(mc_bar, text="Revert edits", command=mc_revert).pack(side="left")
+    mc_editbar = ttk.Frame(mc); mc_editbar.pack(fill="x")
+    ttk.Label(mc_editbar, text="Offset (hex)").pack(side="left")
+    ttk.Entry(mc_editbar, textvariable=mc_offset, width=9).pack(side="left", padx=4)
+    ttk.Label(mc_editbar, text="Bytes (hex)").pack(side="left")
+    ttk.Entry(mc_editbar, textvariable=mc_value, width=24).pack(side="left", padx=4)
+    ttk.Button(mc_editbar, text="Apply", command=mc_edit).pack(side="left")
+    ttk.Label(mc, textvariable=mc_status, style="CardMuted.TLabel").pack(anchor="w", pady=4)
+    ttk.Label(mc, text="USB SRAM reader requires a compatible Windows driver; direct hardware access is not yet supported.", style="CardMuted.TLabel", wraplength=600).pack(anchor="w")
+
+    def mc_find():
+        from tkinter import simpledialog
+        query = simpledialog.askstring("Find", "Hex bytes or ASCII prefixed with text:")
+        if not query: return
+        try:
+            needle = query[5:].encode("ascii") if query.startswith("text:") else bytes.fromhex(query)
+            if not needle: raise ValueError("Empty search")
+            start = int(mc_offset.get(), 16)
+            data = mc_state["data"]
+            off = data.find(needle, start+1)
+            if off < 0: off = data.find(needle)
+            if off < 0: raise ValueError("Not found")
+            mc_offset.set(f"{off:04X}")
+            mc_text.see(f"{off//16+2}.0")
+        except (ValueError, UnicodeError) as exc: messagebox.showerror("Find", str(exc))
+    def mc_compare():
+        name = filedialog.askopenfilename(title="Compare raw card image")
+        if not name: return
+        try:
+            with open(name, "rb") as stream: other = stream.read(16385)
+            data = mc_state["data"]
+            if len(other) != len(data): raise ValueError("Image sizes differ")
+            mc_text.tag_remove("difference", "1.0", "end")
+            mc_text.tag_configure("difference", background="#ffe6a0")
+            count = 0
+            for off, (a,b) in enumerate(zip(data,other)):
+                if a != b:
+                    row, col = divmod(off,16)
+                    start = 10+3*col+(col>=8)
+                    mc_text.tag_add("difference", f"{row+2}.{start}", f"{row+2}.{start+2}")
+                    count += 1
+            mc_status.set(f"{len(data)} bytes | {count} differences (yellow)")
+        except (OSError, ValueError) as exc: messagebox.showerror("Compare", str(exc))
+    def mc_inspect():
+        import hashlib
+        data = bytes(mc_state["data"])
+        if not data: return
+        signature = 0x20 if data[0x20:0x2e:2] == b"NEO-GEO" else -1
+        lines = [f"Size: {len(data)} bytes", f"SHA256: {hashlib.sha256(data).hexdigest()}",
+                 f"NEO-GEO header signature: {signature:04X}" if signature >= 0 else "NEO-GEO header signature: not found",
+                 "Header ASCII: " + "".join(chr(x) if 32 <= x <= 126 else "." for x in data[:64]),
+                 "Directory raw entries (offset 0040, 32 x 4 bytes):"]
+        for off in range(64,192,4):
+            entry = data[off:off+4]
+            if entry[0] != 255:
+                lines.append(f"{off:04X}: NGH {int.from_bytes(entry[1:3], 'big'):04X}, sub {entry[0]}, block {entry[3]}")
+        fat1, fat2 = data[192:256], data[256:320]
+        lines.extend([f"Owner (fixture layout): {data[0x10:0x20].decode('ascii',errors='replace').strip()}",
+                      f"Region byte: {data[0x30]:02X}",
+                      f"Declared CPU span: {int.from_bytes(data[0x0a:0x0c],'big')}",
+                      f"Fixture checksum matches: {(sum(fat1)&255)==data[0x0d]} / {(sum(fat2)&255)==data[0x0e]}",
+                      f"FAT copies equal: {fat1 == fat2}", f"FAT raw sums modulo 256: {sum(fat1)&255:02X} / {sum(fat2)&255:02X}",
+                      "Raw sums are diagnostic only; stored checksum validity not established."])
+        messagebox.showinfo("Card analysis", "\n".join(lines))
+    def mc_cis():
+        name = filedialog.askopenfilename(title="Open packed CIS attribute bytes")
+        if not name: return
+        try:
+            with open(name,"rb") as stream: data = stream.read(16385)
+            if len(data)>16384: raise ValueError("CIS too large")
+            lines=[]; i=0
+            while i<len(data):
+                off=i; code=data[i]; i+=1
+                if code==255: lines.append(f"{off:04X}: END"); break
+                if code==0: continue
+                if i>=len(data): raise ValueError("Truncated tuple length")
+                n=data[i]; i+=1
+                if i+n>len(data): raise ValueError("Truncated tuple payload")
+                lines.append(f"{off:04X}: tuple {code:02X} len {n}: {data[i:i+n].hex(' ')}")
+                i+=n
+            messagebox.showinfo("CIS (packed bytes)", "\n".join(lines[:100]) or "No tuples")
+        except (OSError,ValueError) as exc: messagebox.showerror("CIS",str(exc))
+    def mc_readers():
+        import subprocess
+        if os.name != "nt":
+            messagebox.showinfo("Readers", "Windows device inventory only."); return
+        try:
+            result = subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",
+                "Get-PnpDevice -PresentOnly | Where-Object {$_.FriendlyName -match 'PCMCIA|PC Card|SRAM|Card Reader'} | Select-Object Status,FriendlyName,InstanceId | Format-List"],
+                capture_output=True,text=True,timeout=15,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+            if result.returncode: raise OSError(result.stderr)
+            messagebox.showinfo("Reader candidates (not verified SRAM compatible)",result.stdout.strip() or "No matching devices")
+        except (OSError,subprocess.TimeoutExpired) as exc: messagebox.showerror("Readers",str(exc))
+    mc_tools = ttk.Frame(mc); mc_tools.pack(fill="x")
+    for label, action in (("Find",mc_find),("Compare",mc_compare),("Analyze SNK",mc_inspect),("Open CIS",mc_cis),("Detect readers",mc_readers)):
+        ttk.Button(mc_tools,text=label,command=action).pack(side="left",padx=2)
+
+    def mc_mount():
+        try:
+            if not st["core"]: raise ValueError("Power on the emulator first")
+            if st.get("busy_t0") is not None: raise ValueError("Wait for the current command")
+            st["core"].load_card_image(bytes(mc_state["data"]))
+            mc_status.set("Custom image mounted read-only; profile change or power-on may replace it.")
+        except ValueError as exc: messagebox.showerror("Mount", str(exc))
+    ttk.Button(mc_tools, text="Mount read-only", command=mc_mount).pack(side="left", padx=2)
+
+    def mc_ngh():
+        import csv
+        name = filedialog.askopenfilename(title="Open verified NGH catalog (CSV: ngh,title)")
+        if not name: return
+        try:
+            with open(name, encoding="utf-8-sig", newline="") as stream:
+                catalog = {}
+                for row in csv.DictReader(stream):
+                    key = int(row["ngh"].strip(), 16)
+                    catalog.setdefault(key, []).append(row["title"])
+            data = mc_state["data"]
+            if len(data)<192 or data[0x20:0x2e:2]!=b"NEO-GEO":
+                raise ValueError("No recognized SNK header")
+            lines = []
+            for off in range(64,192,4):
+                entry = data[off:off+4]
+                if entry[0]==255: continue
+                key=int.from_bytes(entry[1:3],"big")
+                lines.append(f"{key:04X}: " + " / ".join(catalog.get(key,["Unknown"])))
+            messagebox.showinfo("NGH catalog", "\n".join(lines) or "No entries")
+        except (OSError, ValueError, KeyError) as exc: messagebox.showerror("NGH",str(exc))
+    ttk.Button(mc_tools,text="NGH catalog",command=mc_ngh).pack(side="left",padx=2)
 
     for cv, s in ((thumb, 0.8), (big, 2.0), (cprev, 0.6)):
         st["screens"].append([cv, s, [cv.create_rectangle(0, 0, 0, 0, outline="", fill="#000000") for _ in range(224)]])
