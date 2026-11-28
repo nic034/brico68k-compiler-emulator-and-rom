@@ -86,3 +86,23 @@ separately in Brico68k Emulator.
 - FAT geometry and checksum cross-check. [neogeo-memcard](https://docs.rs/neogeo-memcard/latest/src/neogeo_memcard/lib.rs.html).
 - Attribute spacing and tuple encoding. [AMD PCMCIA Training Manual, volume 1](https://bitsavers.org/pdf/amd/pcmcia/AMD_PCMCIA_Training_Manual_Vol_1_1993.pdf), [Vikant SRAM card technical note](https://vikant.com/PCMCIA-SRAM-Card.pdf), [Linux PCMCIA tuple constants](https://kernel.googlesource.com/pub/scm/linux/kernel/git/efi/efi/+/refs/heads/bootloader-info/include/pcmcia/cistpl.h).
 - Reference emulator for the common image. [MAME Neo Geo driver](https://github.com/mamedev/mame/blob/master/src/mame/snk/neogeo.cpp).
+
+## CardDump (experimental source extension)
+
+16 low-lane bytes per row, grouped 8+8, with the physical CPU address at left.
+Each command returns 256 bytes (16 rows, under the 2048-word host buffer).
+P1 is a card byte offset aligned to $100, P2 selects common (0) or attribute (1).
+The complete 2 KiB NEO-IC8 common image requires eight commands:
+
+```text
+CardDump $0000 0
+CardDump $0100 0
+CardDump $0200 0
+CardDump $0300 0
+CardDump $0400 0
+CardDump $0500 0
+CardDump $0600 0
+CardDump $0700 0
+```
+
+For larger cards, continue through $3F00 to cover the mapped 16 KiB low-lane window. This does not establish actual capacity or bank support. Attribute samples preserve the low-lane spacing; use CardInfo for raw bus words. CPU addresses increase by $20 per row. No card data writes. Compilation and emulator execution of this new extension are pending; rebuild ROM before use.
