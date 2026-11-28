@@ -1212,7 +1212,7 @@ def main_gui(rom_arg=None):
         import hashlib
         data = bytes(mc_state["data"])
         if not data: return
-        signature = data.find(b"NEO-GEO",0,64)
+        signature = 0x20 if data[0x20:0x2e:2] == b"NEO-GEO" else -1
         lines = [f"Size: {len(data)} bytes", f"SHA256: {hashlib.sha256(data).hexdigest()}",
                  f"NEO-GEO header signature: {signature:04X}" if signature >= 0 else "NEO-GEO header signature: not found",
                  "Header ASCII: " + "".join(chr(x) if 32 <= x <= 126 else "." for x in data[:64]),
@@ -1222,7 +1222,11 @@ def main_gui(rom_arg=None):
             if entry not in (b"\\x00"*4,b"\\xff"*4):
                 lines.append(f"{off:04X}: {entry.hex(' ').upper()}")
         fat1, fat2 = data[192:256], data[256:320]
-        lines.extend([f"FAT copies equal: {fat1 == fat2}", f"FAT raw sums modulo 256: {sum(fat1)&255:02X} / {sum(fat2)&255:02X}",
+        lines.extend([f"Owner (fixture layout): {data[0x10:0x20].decode('ascii',errors='replace').strip()}",
+                      f"Region byte: {data[0x30]:02X}",
+                      f"Declared CPU span: {int.from_bytes(data[0x0a:0x0c],'big')}",
+                      f"Fixture checksum matches: {(sum(fat1)&255)==data[0x0d]} / {(sum(fat2)&255)==data[0x0e]}",
+                      f"FAT copies equal: {fat1 == fat2}", f"FAT raw sums modulo 256: {sum(fat1)&255:02X} / {sum(fat2)&255:02X}",
                       "Raw sums are diagnostic only; stored checksum validity not established."])
         messagebox.showinfo("Card analysis", "\n".join(lines))
     def mc_cis():
@@ -1257,6 +1261,15 @@ def main_gui(rom_arg=None):
     mc_tools = ttk.Frame(mc); mc_tools.pack(fill="x")
     for label, action in (("Find",mc_find),("Compare",mc_compare),("Analyze SNK",mc_inspect),("Open CIS",mc_cis),("Detect readers",mc_readers)):
         ttk.Button(mc_tools,text=label,command=action).pack(side="left",padx=2)
+
+    def mc_mount():
+        try:
+            if not st["core"]: raise ValueError("Power on the emulator first")
+            if st.get("busy_t0") is not None: raise ValueError("Wait for the current command")
+            st["core"].load_card_image(bytes(mc_state["data"]))
+            mc_status.set("Custom 2 KiB image mounted read-only; profile change or power-on may replace it.")
+        except ValueError as exc: messagebox.showerror("Mount", str(exc))
+    ttk.Button(mc_tools, text="Mount read-only", command=mc_mount).pack(side="left", padx=2)
 
     for cv, s in ((thumb, 0.8), (big, 2.0), (cprev, 0.6)):
         st["screens"].append([cv, s, [cv.create_rectangle(0, 0, 0, 0, outline="", fill="#000000") for _ in range(224)]])
