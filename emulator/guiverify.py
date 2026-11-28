@@ -91,7 +91,8 @@ pump(1.5)
 ext_rows = [i for g in tree.get_children() for i in tree.get_children(g)]
 groups = [tree.item(g, "text") for g in tree.get_children()]
 check("auto power on", st["core"] is not None and st["running"])
-check("34 extensions in the sidebar", len(ext_rows) == 34, str(len(ext_rows)))
+check("35 extensions in the sidebar", len(ext_rows) == 35, str(len(ext_rows)))
+check("CardInfo is grouped with inputs", tree.parent("CardInfo") == "cat_Inputs and system")
 check("grouped by category", groups == ["Overview", "Memory", "Video", "Sound", "Inputs and system", "Cartridge", "Tools"], str(groups))
 check("Tools group collapsed", not tree.item("cat_Tools", "open"))
 check("lamps", "running" in b["lamps"]["cpu"][1].cget("text") and "ready" in b["lamps"]["host"][1].cget("text"))
@@ -107,7 +108,7 @@ pump(0.3)
 expect = {"TestChip": "PASS", "TestBus": "PASS", "TestWRAM": "PASS", "TestBRAM": "N/A", "TestPRAM": "PASS", "TestVRAM": "PASS",
           "TestLSPC": "PASS", "TestDecode": "PASS", "TestTiming": "PASS", "TestGfx": "LOOK", "TestDAC": "LOOK", "TestVectors": "PASS",
           "TestZ80": "PASS", "TestAudio": "PASS", "TestFM": "LOOK", "TestSsg": "LOOK", "TestGfxRom": "LOOK", "TestGfxAuto": "LOOK", "TestSnd": "LOOK", "TestInp": "INFO", "TestStatusA": "INFO",
-          "TestSystype": "INFO", "TestWatchdog": "PASS", "StressRam": "PASS", "TestPad": "LOOK"}
+          "TestSystype": "INFO", "TestWatchdog": "PASS", "StressRam": "PASS", "TestPad": "LOOK", "CardInfo": "N/A"}
 for n, e in expect.items():
     check(f"Run all badge {n} = {e}", badge(n) == e, str(badge(n)))
 check("tools not run by Run all", all(badge(n) == "" for n in m.TOOLS))
@@ -117,6 +118,15 @@ check("console 'Run all done' with summary", "Run all done: 13 pass" in console(
 check("TestDAC last: 16 colours on screen", len(set(st["colours"])) == 16, str(len(set(st["colours"]))))
 check("report shows the last test", "TestDAC" in report() and "LOOK" in b["verdict"].cget("text"))
 shot("02_runall.png")
+
+nb.select(tabs["settings"])
+b["memory_card"].current(2)
+b["memory_card"].event_generate("<<ComboboxSelected>>")
+b["send"]("CardInfo 0 1")
+check("CIS card sample in the GUI", wait_idle() and badge("CardInfo") == "INFO"
+      and "FF01 FFFF FF03 FFFF FF64" in console())
+b["memory_card"].current(0)
+b["memory_card"].event_generate("<<ComboboxSelected>>")
 
 # report of one test, by selecting it
 tree.selection_set("TestVRAM"); pump(0.2)
@@ -176,7 +186,7 @@ check("WRAM byte write keeps the other byte", "0x0056" in console()[-40:], conso
 
 # built-ins, errors, history
 b["send"]("Help"); pump(0.2)
-check("Help lists the extensions", "34 extensions in this ROM" in console())
+check("Help lists the extensions", "35 extensions in this ROM" in console())
 b["send"]("Nope"); pump(0.2)
 check("unknown command message", "Unknown command: Nope" in console())
 b["cmd"].set(""); b["history"](-1)
@@ -401,9 +411,9 @@ def wait_job(timeout):
 
 ct = b["compare_tree"]
 b["compare_open"](str(OUT / "fake_healthy.log"))
-check("compare: healthy log replayed", wait_job(120) and len(ct.get_children()) == 29, str(len(ct.get_children())))
+check("compare: healthy log replayed", wait_job(120) and len(ct.get_children()) == 30, str(len(ct.get_children())))
 check("compare: healthy log all same", all(ct.item(i, "values")[3] == "same" for i in ct.get_children()))
-check("compare: summary shown", "29 same" in b["compare_info"].get(), b["compare_info"].get())
+check("compare: summary shown", "30 same" in b["compare_info"].get(), b["compare_info"].get())
 b["compare_open"](str(OUT / "fake_wram.log"))
 wait_job(120)
 diffs = [ct.item(i, "values")[0] for i in ct.get_children() if ct.item(i, "values")[3] == "DIFFERENT"]

@@ -12,7 +12,7 @@ when present, for speed; the results are the same word for word. Type the same c
 Emulated (modelled on MAME snk/neogeo.cpp): 68000 @ 12 MHz with exact cycle
 counts, BIOS ROM, WRAM, palette RAM (2 banks), system latch, LSPC registers
 and VRAM, line counter / frame timing, auto-animation counter, inputs (AES,
-nothing pressed, no memory card), open bus, watchdog (NEO-B1, as on
+nothing pressed, optional read-only test card), open bus, watchdog (NEO-B1, as on
 real AES and MVS boards; on by default, MAME's aes driver has none).
 Host: command + P1-P3 written into the ROM, cleared after 1 ms, 3 s timeout,
 2048-word buffer, as Brico16Bits CommandExtension.cpp.
@@ -37,7 +37,7 @@ the sprites drawn from VRAM with the cartridge's S and C tiles (generated tiles
 for the built-in test cartridge): a simple drawing for the ROM's test screens,
 not a game renderer (vertical shrink approximated: no L0 ROM; no auto-animation).
 NOT emulated: YM2610 and sound, Z80 ROM banking (V is not used), protected
-cartridges (SMA, PVC, CMC, encrypted P), memory card, and the
+cartridges (SMA, PVC, CMC, encrypted P), physical memory cards, and the
 LSPC VRAM access delays of real boards (neither does MAME): code that accesses
 VRAM too fast passes here and can fail on a real console. Interrupts: VBLANK
 (IRQ1), LSPC timer (IRQ2) and IRQ3 at power-on, timed as in MAME. Checked word
@@ -65,7 +65,7 @@ import time
 from pathlib import Path
 
 APP_NAME = "Brico68k Emulator"
-APP_VERSION = "1.27"
+APP_VERSION = "1.28"
 TOOL_DIR = Path(__file__).resolve().parent
 WORK_DIR = TOOL_DIR / "brico68k_emulator"
 CONFIG_PATH = WORK_DIR / "config.json"
@@ -1608,6 +1608,8 @@ def _make_neo():
     vram = [0] * 0x10000
     vram_offset = vram_read_buffer = vram_modulo = 0
     latch = [0] * 8
+    card_common = None
+    card_cis = b""
     anim_speed = anim_disabled = anim_frame_counter = anim_counter = 0
     irq_vbl = irq_tmr = irq3 = tmr_ctrl = 0
     tmr_load = 0
@@ -2073,7 +2075,8 @@ def _make_neo():
         if a < 0x380000:
             return open_bus()
         if a < 0x3A0000:
-            return (t_sb << 8) | 0xFF
+            status_b = (t_sb & 0x8F) | 0x40 if card_common is not None else t_sb
+            return (status_b << 8) | 0xFF
         if a < 0x3C0000:
             return open_bus()
         if a < 0x3E0000:
@@ -2094,6 +2097,12 @@ def _make_neo():
                 return open_bus()
             return fault_data(1, pal[pal_index(a)]) & 0xFFFF
         if a < 0xC00000:
+            if card_common is not None and not lsb_only:
+                offset = (a - 0x800000) >> 1  # card A0 = 68000 A1
+                if latch[4]:
+                    return 0xFF00 | card_common[offset & 0x7FF]
+                if offset % 2 == 0 and offset // 2 < len(card_cis):
+                    return 0xFF00 | card_cis[offset // 2]
             return 0xFFFF
         if t_mvs and a < 0xD10000:
             return (t_bram[a & 0xFFFE] << 8) | t_bram[(a & 0xFFFE) + 1]
@@ -2487,6 +2496,11 @@ def _make_neo():
         nonlocal t_p1, t_dip, t_p2, t_sa, t_sb, t_sys, t_mvs
         t_p1, t_dip, t_p2, t_sa, t_sb, t_sys, t_mvs = p1, dip, p2, sa, sb, sys_, mvs
 
+    def neo_load_card(common, cis, cis_len):
+        nonlocal card_common, card_cis
+        card_common = common
+        card_cis = cis[:cis_len]
+
     api = dict(
         neo_version=neo_version, neo_load_bios=neo_load_bios, neo_power_on=neo_power_on, neo_reset=neo_reset,
         neo_set_options=neo_set_options, neo_run=neo_run, neo_run_frame=neo_run_frame,
@@ -2500,7 +2514,8 @@ def _make_neo():
         neo_peek16=lambda a: read16(a & 0xFFFFFFFF, 0) & 0xFFFF,
         neo_cart_load=neo_cart_load, neo_cart_bank=lambda: cart_bank, neo_cart_writes=lambda: cart_writes,
         neo_cart_latch_writes=lambda: cart_latch_writes, neo_fault_clear=neo_fault_clear,
-        neo_fault_count=lambda: len(faults), neo_fault_add=neo_fault_add, neo_test_inputs=neo_test_inputs, neo_watch=neo_watch)
+        neo_fault_count=lambda: len(faults), neo_fault_add=neo_fault_add, neo_test_inputs=neo_test_inputs,
+        neo_load_card=neo_load_card, neo_watch=neo_watch)
 
     def attach(c):
         nonlocal cpu
@@ -2537,6 +2552,33 @@ CPU_HZ = 12000000
 H_IDLE, H_SENT, H_WAIT, H_DONE, H_TIMEOUT = range(5)
 TYPE_VOID, TYPE_WORD, TYPE_STRING, TYPE_DUMP = range(4)
 TYPE_NAMES = {TYPE_VOID: "void", TYPE_WORD: "word", TYPE_STRING: "text", TYPE_DUMP: "dump"}
+CARD_PROFILES = {
+    "none": "No memory card",
+    "snk": "SNK NEO-IC8 (2 KiB test image)",
+    "cis": "JEIDA/PC Card (synthetic CIS)",
+}
+
+
+def test_card_image():
+    """A formatted 2 KiB Neo Geo card with one synthetic save, in card-byte order."""
+    card = bytearray(2048)
+    card[0x0A:0x0C] = (2 * len(card)).to_bytes(2, "big")  # CARD_SIZE in CPU address space
+    card[0x0F] = 1
+    card[0x10:0x20] = b"BRICO68K TEST".ljust(16, b" ")
+    card[0x20:0x30:2] = b"NEO-GEO\x80"
+    card[0x30] = 2  # Europe
+    card[0x40:0xC0:4] = b"\xFF" * 32  # free directory entries
+    card[0x40:0x44] = bytes((0, 0x09, 0x99, 5))  # slot 0, test cartridge NGH, first data block
+    fat = bytes((2, 2, 2, 2, 2, 1)).ljust(64, b"\0")
+    card[0xC0:0x140] = fat * 2
+    card[0x0D:0x0F] = bytes([sum(fat) & 0xFF]) * 2
+    card[0x140:0x154] = b"BRICO68K TEST SAVE".ljust(20, b" ")
+    return bytes(card)
+
+
+TEST_CARD_IMAGE = test_card_image()
+# DEVICE (SRAM, WP switch supported, 100 ns, 2 KiB), NO_LINK, END.
+TEST_CARD_CIS = bytes.fromhex("01 03 64 01 FF 14 00 FF")
 
 
 class Core:
@@ -2577,6 +2619,9 @@ class Core:
         lib.neo_cart_latch_writes.restype = ctypes.c_uint32
         lib.neo_cart_bank.restype = ctypes.c_int
         lib.neo_ssg_regs.restype = ctypes.c_uint32
+        if hasattr(lib, "neo_load_card"):
+            lib.neo_load_card.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
+            lib.neo_load_card.restype = None
 
     def load(self, rom):
         if self.lib.neo_load_bios(rom, len(rom)) != 0:
@@ -2591,6 +2636,15 @@ class Core:
         if self.lib.neo_cart_load(cart.mode, data, len(cart.data)) != 0:
             raise ValueError(f"cartridge refused by the core ({len(cart.data)} bytes)")
         self.cart = cart
+
+    def load_card(self, profile):
+        loader = getattr(self.lib, "neo_load_card", None)
+        if loader is not None:
+            common = None if profile == "none" else TEST_CARD_IMAGE
+            cis = TEST_CARD_CIS if profile == "cis" else b""
+            loader(common, cis, len(cis))
+        elif profile != "none":
+            raise ValueError("update the optional C core or set BRICO68K_CORE=python to use the test card")
 
     def power_on(self):
         self.lib.neo_power_on()
@@ -3984,6 +4038,7 @@ TESTS = {
                                             "redraws), the screen lights one band per button (P1 green, P2 blue).",
                   varies="depends on the buttons held"),
     "TestInp": _t("Inputs and system", varies="depends on the controllers, switches and memory card plugged in"),
+    "CardInfo": _t("Inputs and system", varies="depends on the sample offset, memory plane and card inserted"),
     "TestStatusA": _t("Inputs and system", varies="depends on coins, service button and memory card"),
     "TestSystype": _t("Inputs and system", varies="depends on the board and its jumpers"),
     "TestVectors": _t("Inputs and system"),
@@ -4116,9 +4171,10 @@ def all_single_faults():
 _DX = {}
 
 
-def _dx_init(rom, raw, z80, wd, limit=None):
+def _dx_init(rom, raw, z80, wd, card, limit=None):
     if "core" not in _DX:
         _DX["core"] = Core(core_path())
+    _DX["core"].load_card(card)
     _DX.update(rom=rom, z80=z80, wd=wd, limit=limit,
                entries=parse_console_log(raw, [n for n, *_ in parse_extensions(rom)]))
 
@@ -4144,16 +4200,16 @@ def _dx_score(fault, limit=None):
     return fault, n, diff
 
 
-def diagnose(rom, raw, z80=None, wd=1, progress=None):
+def diagnose(rom, raw, z80=None, wd=1, progress=None, card="none"):
     """Replays the log under every single modelled fault and ranks them by commands left unexplained.
     z80=None tries both Z80 settings on a healthy console and keeps the closer one."""
     if z80 is None:
         scores = {}
         for mode in (1, 0):
-            _dx_init(rom, raw, mode, wd)
+            _dx_init(rom, raw, mode, wd, card)
             scores[mode] = len(_dx_score(None, limit=None)[2])
         z80 = 1 if scores[1] <= scores[0] else 0
-    _dx_init(rom, raw, z80, wd)
+    _dx_init(rom, raw, z80, wd, card)
     base = _dx_score(None)
     limit = len(base[2])
     faults = all_single_faults()
@@ -4161,7 +4217,7 @@ def diagnose(rom, raw, z80=None, wd=1, progress=None):
     workers = max(1, min(8, (os.cpu_count() or 2) - 1))
     try:
         from concurrent.futures import ProcessPoolExecutor
-        with ProcessPoolExecutor(max_workers=workers, initializer=_dx_init, initargs=(rom, raw, z80, wd, limit)) as ex:
+        with ProcessPoolExecutor(max_workers=workers, initializer=_dx_init, initargs=(rom, raw, z80, wd, card, limit)) as ex:
             for i, r in enumerate(ex.map(_dx_score, faults, chunksize=4)):
                 results.append(r)
                 if progress:
@@ -4238,6 +4294,8 @@ def main_cli(argv):
                          "board) or a game ROM set (folder or MAME .zip)")
     ap.add_argument("--cart-list", metavar="XML", help="official MAME list (hash/neogeo.xml): identifies the "
                     "ROM set by CRC32, loads it with the list's layout and checks every chip")
+    ap.add_argument("--card", choices=CARD_PROFILES, default="none",
+                    help="memory card: none (default), snk (NEO-IC8) or cis (synthetic attribute data)")
     ap.add_argument("--png", metavar="FILE", help="after --run / --script: save the screen (backdrop, fix layer "
                     "and sprites drawn from VRAM, x2) as a PNG")
     ap.add_argument("rom_pos", nargs="?")
@@ -4274,8 +4332,12 @@ def main_cli(argv):
         def prog(i, n):
             if i % 16 == 0 or i == n:
                 print(f"PROGRESS {i} {n}", file=sys.stderr, flush=True)
-        d = diagnose(rom, raw, None if a.z80 is None else (1 if a.z80 == "testm1" else 0),
-                     0 if a.no_watchdog else 1, prog)
+        try:
+            d = diagnose(rom, raw, None if a.z80 is None else (1 if a.z80 == "testm1" else 0),
+                         0 if a.no_watchdog else 1, prog, card=a.card)
+        except ValueError as e:
+            print(f"ERROR: {e}")
+            return 2
         print(json.dumps(d) if a.json else diagnose_report(d, Path(a.diagnose).name), end="\n" if a.json else "")
         return 0
     try:
@@ -4284,6 +4346,11 @@ def main_cli(argv):
         print(f"ERROR: cartridge: {e}")
         return 2
     core = Core(None if a.test is not None else core_path())     # the rule check needs the Python core
+    try:
+        core.load_card(a.card)
+    except ValueError as e:
+        print(f"ERROR: {e}")
+        return 2
     core.load(rom)
     core.load_cart(cart)
     if cart.kind != "none":
@@ -4311,6 +4378,8 @@ def main_cli(argv):
         rows = compare_rows(entries, replay_log(core, rom, entries))
         setup = (f"Z80 {'no program' if a.z80 == 'none' else 'test M1'}, watchdog "
                  f"{'off' if a.no_watchdog else 'on'}, " + (", ".join(describe_fault(f) for f in faults) or "no fault"))
+        if a.card != "none":
+            setup += ", " + CARD_PROFILES[a.card]
         if a.json:
             print(json.dumps({"setup": setup, "summary": compare_summary(rows),
                               "rows": [dict(r, diff=compare_diff(r)) for r in rows]}))
@@ -4801,6 +4870,13 @@ def main_gui(rom_arg=None):
     ttk.Checkbutton(sett, text="Sound: play the YM2610 SSG tones the Z80 programs (square waves; FM, ADPCM, "
                     "noise and envelopes are not emulated)", variable=snd_var).grid(row=11, column=0, columnspan=3,
                                                                                  sticky="w", pady=(10, 0))
+    card_profiles = tuple(CARD_PROFILES)
+    ttk.Label(sett, text="Test memory card (read-only)", style="CardBold.TLabel").grid(
+        row=12, column=0, sticky="w", pady=(10, 0))
+    card_choice = ttk.Combobox(sett, values=tuple(CARD_PROFILES.values()), state="readonly", width=35)
+    card_choice.grid(row=13, column=0, columnspan=3, sticky="w", pady=(4, 0))
+    card_choice.current(card_profiles.index(cfg.get("memory_card")) if cfg.get("memory_card") in card_profiles else 0)
+    card_choice.bind("<<ComboboxSelected>>", lambda _: card_changed())
     ttk.Separator(sett).grid(row=14, column=0, columnspan=3, sticky="we", pady=12)
     CART_CHOICES = [("none", "No cartridge"),
                     ("test", "Built-in test cartridge (generated P ROM: header + security code, 2 P2 banks)"),
@@ -4835,9 +4911,9 @@ def main_gui(rom_arg=None):
     ttk.Label(sett, text="What is emulated", style="CardBold.TLabel").grid(row=15, column=0, sticky="w")
     ttk.Label(sett, style="CardMuted.TLabel", justify="left", wraplength=760, text=(
         "68000 (Musashi port, exact cycle counts), Z80 (4 MHz) running a test M1, WRAM, palette RAM (2 banks), "
-        "system latch, LSPC registers and VRAM, line counter and frame timing, AES inputs with nothing plugged in, "
+        "system latch, LSPC registers and VRAM, line counter and frame timing, AES inputs and synthetic memory card, "
         "open bus, VBLANK and timer interrupts, Brico16Bits host (1 ms clear, 3 s timeout), the YM2610 SSG "
-        "square-wave tones (sound).\nNot emulated: the rest of the YM2610 (FM, ADPCM, noise, envelopes), memory card, protected cartridges (SMA, PVC, CMC). Fix layer and sprites: drawn from VRAM "
+        "square-wave tones (sound).\nNot emulated: the rest of the YM2610 (FM, ADPCM, noise, envelopes), physical memory cards, protected cartridges (SMA, PVC, CMC). Fix layer and sprites: drawn from VRAM "
         "with the cartridge's S and C tiles (V shrink approximated). Cartridge: P1/P2 "
         "(P2 banks) or the PROG board SRAM on the 68000 bus; V, M1 are only loaded and checked.\n"
         "Keys: F5 reset, F8 pause, Ctrl+L clear the console, Up/Down command history.")).grid(
@@ -4964,6 +5040,20 @@ def main_gui(rom_arg=None):
             rom_info.set(f"BricoNeo {major}.{minor} · {len(parse_extensions(data))} ext.")
         b_power.configure(state="disabled" if items else "normal")
         return not items
+
+    def card_profile():
+        return card_profiles[card_choice.current()]
+
+    def card_changed():
+        if st["core"]:
+            try:
+                st["core"].load_card(card_profile())
+            except ValueError as ex:
+                card_choice.current(0)
+                out(f"{ex}\n", "err")
+            else:
+                out(f"--- {CARD_PROFILES[card_profile()]} ---\n", "info")
+        persist()
 
     def apply_options(*_):
         if st["core"]:
@@ -5123,6 +5213,11 @@ def main_gui(rom_arg=None):
                 cart = build_cart()
             except (OSError, ValueError) as ex:
                 raise ValueError(f"cartridge: {ex} (Cartridge tab)") from None
+            try:
+                core.load_card(card_profile())
+            except ValueError as ex:
+                card_choice.current(0)
+                out(f"{ex}\n", "err")
             core.load(rom); core.load_cart(cart); core.power_on()
             st["cart"] = cart; show_cart(cart)
             st["core"], st["rom"] = core, rom
@@ -5436,7 +5531,8 @@ def main_gui(rom_arg=None):
         cmp_text.configure(state="disabled")
 
     def job_args():
-        args = [sys.executable, str(Path(__file__).resolve()), "--rom", rom_var.get(), "--json"]
+        args = [sys.executable, str(Path(__file__).resolve()), "--rom", rom_var.get(), "--json",
+                "--card", card_profile()]
         if not wd_var.get():
             args.append("--no-watchdog")
         return args
@@ -5689,7 +5785,8 @@ def main_gui(rom_arg=None):
         save_config({"cfg_version": 2, "rom": rom_var.get(), "z80": z80_var.get(), "watchdog": wd_var.get(),
                      "faults": [fault_spec(f) for f in st["faults"]], "fast": speed_var.get() == "fast", "sound": snd_var.get(),
                      "history": st["history"][-50:], "geometry": root.winfo_geometry(),
-                     "cart": cart_var.get(), "cart_set": cart_set_var.get(), "cart_list": cart_list_var.get()})
+                     "cart": cart_var.get(), "cart_set": cart_set_var.get(), "cart_list": cart_list_var.get(),
+                     "memory_card": card_profile()})
 
     def on_close():
         persist()
@@ -5755,6 +5852,7 @@ def main_gui(rom_arg=None):
                   "fault_clear": fault_clear, "fault_list": flb, "fault_form": (reg_var, kind_var, bit_var, lvl_var,
                   fault_add_form, ferr), "big": big, "thumb": thumb, "console_preview": cprev, "screen_hint": scr_hint,
                   "cart": cart_var, "cart_set": cart_set_var, "cart_list": cart_list_var, "cart_info": cart_info,
+                  "memory_card": card_choice,
                   "busy_bar": busy_bar, "rules": check_rules, "b_rules": b_rules, "key_widgets": [b_power, b_reset, b_pause, b_open, b_runall, b_run, b_stop, tree, thumb, b_rules]}
     return root
 

@@ -212,9 +212,9 @@ EXT_CARD_INFO:
     move.b REG_STATUS_B,d6
     andi.b #$30,d6
     bne .absent
-    move.b d0,$3A0015
-    move.b d0,$3A0007
-    move.b d0,$3A0019
+    move.b d0,REG_CRDLOCK1
+    move.b d0,REG_CRDLOCK2
+    move.b d0,REG_CRDNORMAL
     Print "STATUS_B=$"
     moveq #0,d0
     move.b REG_STATUS_B,d0
@@ -227,13 +227,13 @@ EXT_CARD_INFO:
     tst.l d7
     beq .common
     PrintLn "ATTRIBUTE (raw; UID not established)"
-    move.b d0,$3A0009
+    move.b d0,REG_CRDREGSEL
     bra .start
 .common:
     PrintLn "COMMON (raw; contents are not a hardware UID)"
 .start:
     add.l d5,d5
-    addi.l #$800000,d5
+    addi.l #MEMCARD_BASE,d5
     movea.l d5,a4
     moveq #63,d5
 .next:
@@ -252,17 +252,20 @@ EXT_CARD_INFO:
     JsrA6 printWord
     Print " "
     dbra d5,.next
-    move.b d0,$3A0019
+    move.b REG_STATUS_B,d0
+    andi.b #$30,d0
+    bne .removed
+    move.b d0,REG_CRDNORMAL
     PrintLn ""
     PrintLn "=> INFO: raw sample; no hardware serial confirmed"
     jmp EOT_AND_WAIT
 .removed:
-    move.b d0,$3A0019
+    move.b d0,REG_CRDNORMAL
     PrintLn ""
     PrintLn "=> CHECK: card detect changed"
     jmp EOT_AND_WAIT
 .unstable:
-    move.b d0,$3A0019
+    move.b d0,REG_CRDNORMAL
     PrintLn ""
     PrintLn "=> CHECK: repeated word differs"
     jmp EOT_AND_WAIT

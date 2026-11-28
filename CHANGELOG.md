@@ -4,6 +4,20 @@ Newest first. Release notes used to be kept on Google Drive; they now live here 
 Upstream references stay the same unless stated: Aurelien34/Brico68k `52c1c92`,
 Aurelien34/Brico16Bits `5859d6b`.
 
+## 2026-11-28 - ROM 1.35-nic034-24 and Emulator 1.28
+
+- **CardInfo** reports 64 raw words from the common or attribute plane. It checks card
+  detect before and during the sample, checks that both reads agree, and restores common
+  mode with the write gates locked. The physical procedure and bus references are in
+  [bench/CARDINFO.md](bench/CARDINFO.md).
+- **Emulator 1.28** adds an empty slot, a formatted 2 KiB NEO-IC8 fixture and a synthetic
+  CIS profile to the AES model. The UI, command line, and rule check use the same profiles.
+- **ROM build** has 35 extensions, 88,204 bytes free and SHA-256
+  `5f2c7139ccb7fab14ec8fdf32025d7e6487e080f31a906cf1ea17fb29708c585`.
+  CI compares the generated ROM and emulator with the checked-in files and runs the CardInfo tests.
+- **Checks** include the Python and C card profiles, removal and latch cleanup, and common
+  and blank attribute samples in MAME 0.276. Physical console validation is pending.
+
 ## 2026-11-24 - ROM 1.35-nic034-23: repository renamed
 
 The repository is now **nic034/brico68k-compiler-emulator-and-rom** (was

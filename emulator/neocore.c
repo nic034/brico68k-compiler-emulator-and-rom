@@ -19,7 +19,7 @@
  *   $F800-$FFFF. The 68000 RESET instruction does not reset the Z80 (MAME).
  * NOT emulated: YM2610 (ports $04-$07 read 0), Z80 ROM banking, sprites and fix layer
  *   (only the backdrop colour is rendered, one colour per line), interrupts
- *   (Brico68k keeps them masked), memory card, cartridge chips other than P.
+ *   (Brico68k keeps them masked), physical memory cards, cartridge chips other than P.
  * Cartridge P bus (neo_cart_load): none (reads $FFFF), a game P ROM in the
  *   MAME "maincpu" layout (P1 = first MB at $000000, then 1 MB P2 banks at
  *   $200000), or the jwestfall69 diagnostic PROG board (one 1 MiB 16-bit SRAM
@@ -71,6 +71,9 @@ static uint16_t pal[0x2000];                 /* 2 banks x 4096 words */
 static uint16_t vram[0x10000];
 static uint16_t vram_offset, vram_read_buffer, vram_modulo;
 static uint8_t  latch[8];                    /* system latch HC259 outputs */
+static int      card_present;
+static uint8_t  card_common[0x800], card_cis[0x40];
+static unsigned card_cis_len;
 static uint8_t  anim_speed, anim_disabled, anim_frame_counter, anim_counter;
 static uint8_t  irq_vbl, irq_tmr, irq3, tmr_ctrl;
 static uint32_t tmr_load;
@@ -452,7 +455,7 @@ static unsigned read16(unsigned a, int lsb_only)
 	if (a < 0x340000) { z80_sync(); return (unsigned)z80_reply << 8; }
 	if (a < 0x360000) return 0xFF00;                        /* P2 */
 	if (a < 0x380000) return open_bus();
-	if (a < 0x3A0000) return 0x7FFF;                        /* STATUS_B: AES, no memory card */
+	if (a < 0x3A0000) return card_present ? 0x4FFF : 0x7FFF; /* STATUS_B: test card is write-protected */
 	if (a < 0x3C0000) return open_bus();
 	if (a < 0x3E0000) {
 		if (nfaults && sel_dead(8, a)) return open_bus();
@@ -468,7 +471,15 @@ static unsigned read16(unsigned a, int lsb_only)
 		if (nfaults && sel_dead(1, a)) return open_bus();
 		return fault_data(1, pal[pal_index(a)]);
 	}
-	if (a < 0xC00000) return 0xFFFF;                        /* memory card: none */
+	if (a < 0xC00000) {
+		if (card_present && !lsb_only) {
+			unsigned offset = (a - 0x800000) >> 1;         /* card A0 = 68000 A1 */
+			if (latch[4]) return 0xFF00 | card_common[offset & 0x7FF];
+			if ((offset & 1) == 0 && offset / 2 < card_cis_len)
+				return 0xFF00 | card_cis[offset / 2];
+		}
+		return 0xFFFF;
+	}
 	if (a < 0xD00000) {
 		unsigned o = socket_addr(a & 0x1FFFE);
 		host_port_read(a, o);
@@ -600,6 +611,13 @@ static void host_update(void)
 
 /* ---- exported API ----------------------------------------------------- */
 EXPORT int neo_version(void) { return 1; }
+EXPORT void neo_load_card(const uint8_t *common, const uint8_t *cis, int cis_len)
+{
+	card_present = common != NULL;
+	if (card_present) memcpy(card_common, common, sizeof(card_common));
+	card_cis_len = cis && cis_len > 0 && cis_len <= (int)sizeof(card_cis) ? (unsigned)cis_len : 0;
+	if (card_cis_len) memcpy(card_cis, cis, card_cis_len);
+}
 
 EXPORT int neo_load_bios(const uint8_t *data, int len)
 {

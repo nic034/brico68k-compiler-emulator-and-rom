@@ -15,19 +15,17 @@ jobs:
           python-version: '3.11'
       - name: Build local ROM
         run: python Brico68k_Compiler.py --cli
-      - name: Verify ROM size and command registration
+      - name: Verify checked-in ROM and emulator
         run: |
-          python - <<'PY'
-          from pathlib import Path
-          import hashlib
-          p = Path('output/ROM.BIO')
-          data = p.read_bytes()
-          assert len(data) == 131072, len(data)
-          assert b'CardInfo\x00' in data
-          print(hashlib.sha256(data).hexdigest())
-          PY
+          cmp output/ROM.BIO rom/ROM.BIO
+          (cd rom && sha256sum -c ROM.BIO.sha256)
+          python emulator/package_emulator.py "$RUNNER_TEMP/Brico68k_Emulator.py"
+          cmp Brico68k_Emulator.py "$RUNNER_TEMP/Brico68k_Emulator.py"
+          python emulator/test/test_card_info.py
       - uses: actions/upload-artifact@v4
         with:
           name: Brico68k-CardInfo-ROM
-          path: output/ROM.BIO
+          path: |
+            rom/ROM.BIO
+            rom/ROM.BIO.sha256
           if-no-files-found: error

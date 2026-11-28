@@ -71,6 +71,8 @@ def _make_neo():
     vram = [0] * 0x10000
     vram_offset = vram_read_buffer = vram_modulo = 0
     latch = [0] * 8
+    card_common = None
+    card_cis = b""
     anim_speed = anim_disabled = anim_frame_counter = anim_counter = 0
     irq_vbl = irq_tmr = irq3 = tmr_ctrl = 0
     tmr_load = 0
@@ -536,7 +538,8 @@ def _make_neo():
         if a < 0x380000:
             return open_bus()
         if a < 0x3A0000:
-            return (t_sb << 8) | 0xFF
+            status_b = (t_sb & 0x8F) | 0x40 if card_common is not None else t_sb
+            return (status_b << 8) | 0xFF
         if a < 0x3C0000:
             return open_bus()
         if a < 0x3E0000:
@@ -557,6 +560,12 @@ def _make_neo():
                 return open_bus()
             return fault_data(1, pal[pal_index(a)]) & 0xFFFF
         if a < 0xC00000:
+            if card_common is not None and not lsb_only:
+                offset = (a - 0x800000) >> 1  # card A0 = 68000 A1
+                if latch[4]:
+                    return 0xFF00 | card_common[offset & 0x7FF]
+                if offset % 2 == 0 and offset // 2 < len(card_cis):
+                    return 0xFF00 | card_cis[offset // 2]
             return 0xFFFF
         if t_mvs and a < 0xD10000:
             return (t_bram[a & 0xFFFE] << 8) | t_bram[(a & 0xFFFE) + 1]
@@ -950,6 +959,11 @@ def _make_neo():
         nonlocal t_p1, t_dip, t_p2, t_sa, t_sb, t_sys, t_mvs
         t_p1, t_dip, t_p2, t_sa, t_sb, t_sys, t_mvs = p1, dip, p2, sa, sb, sys_, mvs
 
+    def neo_load_card(common, cis, cis_len):
+        nonlocal card_common, card_cis
+        card_common = common
+        card_cis = cis[:cis_len]
+
     api = dict(
         neo_version=neo_version, neo_load_bios=neo_load_bios, neo_power_on=neo_power_on, neo_reset=neo_reset,
         neo_set_options=neo_set_options, neo_run=neo_run, neo_run_frame=neo_run_frame,
@@ -963,7 +977,8 @@ def _make_neo():
         neo_peek16=lambda a: read16(a & 0xFFFFFFFF, 0) & 0xFFFF,
         neo_cart_load=neo_cart_load, neo_cart_bank=lambda: cart_bank, neo_cart_writes=lambda: cart_writes,
         neo_cart_latch_writes=lambda: cart_latch_writes, neo_fault_clear=neo_fault_clear,
-        neo_fault_count=lambda: len(faults), neo_fault_add=neo_fault_add, neo_test_inputs=neo_test_inputs, neo_watch=neo_watch)
+        neo_fault_count=lambda: len(faults), neo_fault_add=neo_fault_add, neo_test_inputs=neo_test_inputs,
+        neo_load_card=neo_load_card, neo_watch=neo_watch)
 
     def attach(c):
         nonlocal cpu

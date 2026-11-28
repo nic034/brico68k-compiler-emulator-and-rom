@@ -24,6 +24,7 @@ TestSsg
 ; coin chime (command $7F): what a cartridge M1 plays for it depends on the game
 Delay 1000
 TestInp
+CardInfo 0 0
 TestStatusA
 TestSystype
 TestVectors

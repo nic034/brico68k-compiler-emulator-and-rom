@@ -15,6 +15,33 @@ CPU_HZ = 12000000
 H_IDLE, H_SENT, H_WAIT, H_DONE, H_TIMEOUT = range(5)
 TYPE_VOID, TYPE_WORD, TYPE_STRING, TYPE_DUMP = range(4)
 TYPE_NAMES = {TYPE_VOID: "void", TYPE_WORD: "word", TYPE_STRING: "text", TYPE_DUMP: "dump"}
+CARD_PROFILES = {
+    "none": "No memory card",
+    "snk": "SNK NEO-IC8 (2 KiB test image)",
+    "cis": "JEIDA/PC Card (synthetic CIS)",
+}
+
+
+def test_card_image():
+    """A formatted 2 KiB Neo Geo card with one synthetic save, in card-byte order."""
+    card = bytearray(2048)
+    card[0x0A:0x0C] = (2 * len(card)).to_bytes(2, "big")  # CARD_SIZE in CPU address space
+    card[0x0F] = 1
+    card[0x10:0x20] = b"BRICO68K TEST".ljust(16, b" ")
+    card[0x20:0x30:2] = b"NEO-GEO\x80"
+    card[0x30] = 2  # Europe
+    card[0x40:0xC0:4] = b"\xFF" * 32  # free directory entries
+    card[0x40:0x44] = bytes((0, 0x09, 0x99, 5))  # slot 0, test cartridge NGH, first data block
+    fat = bytes((2, 2, 2, 2, 2, 1)).ljust(64, b"\0")
+    card[0xC0:0x140] = fat * 2
+    card[0x0D:0x0F] = bytes([sum(fat) & 0xFF]) * 2
+    card[0x140:0x154] = b"BRICO68K TEST SAVE".ljust(20, b" ")
+    return bytes(card)
+
+
+TEST_CARD_IMAGE = test_card_image()
+# DEVICE (SRAM, WP switch supported, 100 ns, 2 KiB), NO_LINK, END.
+TEST_CARD_CIS = bytes.fromhex("01 03 64 01 FF 14 00 FF")
 
 
 class Core:
@@ -55,6 +82,9 @@ class Core:
         lib.neo_cart_latch_writes.restype = ctypes.c_uint32
         lib.neo_cart_bank.restype = ctypes.c_int
         lib.neo_ssg_regs.restype = ctypes.c_uint32
+        if hasattr(lib, "neo_load_card"):
+            lib.neo_load_card.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
+            lib.neo_load_card.restype = None
 
     def load(self, rom):
         if self.lib.neo_load_bios(rom, len(rom)) != 0:
@@ -69,6 +99,15 @@ class Core:
         if self.lib.neo_cart_load(cart.mode, data, len(cart.data)) != 0:
             raise ValueError(f"cartridge refused by the core ({len(cart.data)} bytes)")
         self.cart = cart
+
+    def load_card(self, profile):
+        loader = getattr(self.lib, "neo_load_card", None)
+        if loader is not None:
+            common = None if profile == "none" else TEST_CARD_IMAGE
+            cis = TEST_CARD_CIS if profile == "cis" else b""
+            loader(common, cis, len(cis))
+        elif profile != "none":
+            raise ValueError("update the optional C core or set BRICO68K_CORE=python to use the test card")
 
     def power_on(self):
         self.lib.neo_power_on()

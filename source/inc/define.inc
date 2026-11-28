@@ -93,6 +93,11 @@ REG_SOUND equ $320000
 REG_STATUS_A equ $320001
 REG_P2CNT equ $340000
 REG_STATUS_B equ $380000
+REG_CRDLOCK1 equ $3A0015
+REG_CRDLOCK2 equ $3A0007
+REG_CRDREGSEL equ $3A0009
+REG_CRDNORMAL equ $3A0019
+MEMCARD_BASE equ $800000
 
 	; Version of this fork (nic034/brico68k-compiler-emulator-and-rom): upstream base
 	; 1.35 + build NN, shown by the Version command and the ? list. The header
@@ -100,7 +105,7 @@ REG_STATUS_B equ $380000
 	; shows "Found BricoNeo ROM version 1.35". Brico68k Compiler checks that the
 	; header equals the base of this string.
 	macro FORK_VERSION
-		dc.b "1.35-nic034-23"
+		dc.b "1.35-nic034-24"
 	endm
 
 	macro BRICONEO_VERSION

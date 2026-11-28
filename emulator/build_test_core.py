@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Builds a TEST-ONLY emulator core for emulator/regress_rom.py: build/libneocore_test.so.
 
-The shipped core is an AES with nothing pressed and no memory card, so the ROM's MVS, button,
-DIP and memory card branches never run in it. This copy of neocore.c adds one function,
+The shipped core models AES inputs and an optional CardInfo fixture. This copy of neocore.c adds
+one function for the MVS, button, DIP and raw card status cases,
 neo_test_inputs(p1, dip, p2, status_a, status_b, systype, mvs), that sets those ports, and a
 64 KB backup RAM at $D00000 when mvs = 1. Everything else is the shipped core: with the default
 values it gives the same results word for word.
@@ -34,8 +34,8 @@ def patch(c):
          "if (a < 0x340000) { z80_sync(); return ((unsigned)z80_reply << 8) | t_sa; }"),
         ("if (a < 0x360000) return 0xFF00;                        /* P2 */",
          "if (a < 0x360000) return t_p2 << 8;"),
-        ("if (a < 0x3A0000) return 0x7FFF;                        /* STATUS_B: AES, no memory card */",
-         "if (a < 0x3A0000) return (t_sb << 8) | 0xFF;"),
+        ("if (a < 0x3A0000) return card_present ? 0x4FFF : 0x7FFF;",
+         "if (a < 0x3A0000) return ((card_present ? ((t_sb & 0x8F) | 0x40) : t_sb) << 8) | 0xFF;"),
         ("return open_bus();                                      /* AES: no backup RAM */",
          "if (t_mvs && a < 0xD10000) return (t_bram[a & 0xFFFE] << 8) | t_bram[(a & 0xFFFE) + 1];\n\treturn open_bus();"),
         ("\t/* ROM, cartridge, memory card, unmapped: ignored */",
