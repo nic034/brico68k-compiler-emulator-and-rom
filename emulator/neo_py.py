@@ -563,7 +563,7 @@ def _make_neo():
             if card_common is not None and not lsb_only:
                 offset = (a - 0x800000) >> 1  # card A0 = 68000 A1
                 if latch[4]:
-                    return 0xFF00 | card_common[offset & 0x7FF]
+                    return 0xFF00 | card_common[offset % len(card_common)]
                 if offset % 2 == 0 and offset // 2 < len(card_cis):
                     return 0xFF00 | card_cis[offset // 2]
             return 0xFFFF
