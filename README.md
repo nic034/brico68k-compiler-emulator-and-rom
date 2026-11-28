@@ -801,3 +801,16 @@ This repository: **MIT**, the same licence as Aurelien34/Brico68k (`LICENSE`: ©
 - vasm and vlink: their authors' terms. They are free for non-commercial use; ask the authors
   before any commercial redistribution of the embedded binaries.
 - MAME, BIOS and cartridge dumps are **not** included. Use your own.
+
+## Experimental memory card identification (CardInfo)
+
+Build from local source before testing; the checked-in ROM.BIO is not updated by this source change. Physical validation pending. No card data writes or unlocking are performed. The probe locks card writes and returns to common mode on normal completion or detected removal/instability; it does not restore prior write-enable state. The current emulator does not model cards.
+
+```
+CardInfo 0 0
+CardInfo 0 1
+CardInfo 64 1
+CardInfo 128 1
+CardInfo 0 0
+````
+P1 is a word index (0..16320); P2 selects common (0) or attribute (1). Each invocation reads 64 words twice per address and prints raw 16-bit bus values. For an 8-bit SNK card the low byte is meaningful in common mode; attribute lane and stride must be established from hardware. Uniform or repeated data is not proof of a missing CIS or a unique ID. Compare repeated runs and different physical cards; no serial is automatically asserted. Do not format cards with valuable saves. Reset the console if a hardware exception interrupts the probe.
