@@ -1212,23 +1212,40 @@ def main_gui(rom_arg=None):
         import hashlib
         data = bytes(mc_state["data"])
         if not data: return
-        signature = 0x20 if data[0x20:0x2e:2] == b"NEO-GEO" else -1
+        try:
+            n, directory, fat1, fat2 = mc_geometry(data)
+        except ValueError as exc:
+            messagebox.showerror("Card analysis", str(exc)); return
         lines = [f"Size: {len(data)} bytes", f"SHA256: {hashlib.sha256(data).hexdigest()}",
-                 f"NEO-GEO header signature: {signature:04X}" if signature >= 0 else "NEO-GEO header signature: not found",
-                 "Header ASCII: " + "".join(chr(x) if 32 <= x <= 126 else "." for x in data[:64]),
-                 "Directory raw entries (offset 0040, 32 x 4 bytes):"]
-        for off in range(64,192,4):
-            entry = data[off:off+4]
-            if entry[0] != 255:
-                lines.append(f"{off:04X}: NGH {int.from_bytes(entry[1:3], 'big'):04X}, sub {entry[0]}, block {entry[3]}")
-        fat1, fat2 = data[192:256], data[256:320]
-        lines.extend([f"Owner (fixture layout): {data[0x10:0x20].decode('ascii',errors='replace').strip()}",
-                      f"Region byte: {data[0x30]:02X}",
-                      f"Declared CPU span: {int.from_bytes(data[0x0a:0x0c],'big')}",
-                      f"Fixture checksum matches: {(sum(fat1)&255)==data[0x0d]} / {(sum(fat2)&255)==data[0x0e]}",
-                      f"FAT copies equal: {fat1 == fat2}", f"FAT raw sums modulo 256: {sum(fat1)&255:02X} / {sum(fat2)&255:02X}",
-                      "Raw sums are diagnostic only; stored checksum validity not established."])
+                 f"Owner: {data[16:32].decode('ascii',errors='replace').strip() if data[15] else 'Unavailable'}",
+                 f"Region: {data[48]:02X}", f"FAT copies equal: {fat1==fat2}",
+                 f"FAT raw sums match: {(sum(fat1)&255)==data[13]} / {(sum(fat2)&255)==data[14]}"]
+        for off in range(0,len(directory),4):
+            sub, hi, lo, block = directory[off:off+4]
+            if sub==255: continue
+            chain=[]; seen=set()
+            while 0 < block < n and block not in seen and fat1[block] not in (0,2):
+                seen.add(block); chain.append(block)
+                if fat1[block]==1: break
+                block=fat1[block]
+            valid=bool(chain) and fat1[chain[-1]]==1 and sub<16
+            title=data[chain[0]*64:chain[0]*64+20].decode("ascii",errors="replace") if chain else ""
+            lines.append(f"NGH {hi:02X}{lo:02X}, sub {sub}, blocks {chain}, {'OK' if valid else 'INVALID'}: {title}")
         messagebox.showinfo("Card analysis", "\n".join(lines))
+
+    def mc_geometry(data):
+        if len(data)<2048 or len(data)>16384 or len(data)%2048 or data[32:46:2]!=b"NEO-GEO":
+            raise ValueError("Unsupported or unformatted 8-bit SNK image")
+        if int.from_bytes(data[10:12],"big")!=2*len(data):
+            raise ValueError("Header capacity does not match file")
+        n=len(data)//64
+        end=64+4*n
+        fs=max(64,((n+63)//64)*64)
+        f1=data[end:end+fs]; f2=data[end+fs:end+2*fs]
+        reserved=(end+2*fs)//64
+        if not (f1[:reserved]==bytes([2])*reserved or f2[:reserved]==bytes([2])*reserved):
+            raise ValueError("Allocation geometry inconsistent with reserved blocks")
+        return n,data[64:end],f1,f2
     def mc_cis():
         name = filedialog.askopenfilename(title="Open packed CIS attribute bytes")
         if not name: return
@@ -1285,8 +1302,8 @@ def main_gui(rom_arg=None):
             if len(data)<192 or data[0x20:0x2e:2]!=b"NEO-GEO":
                 raise ValueError("No recognized SNK header")
             lines = []
-            for off in range(64,192,4):
-                entry = data[off:off+4]
+            for off in range(0,len(mc_geometry(data)[1]),4):
+                entry = mc_geometry(data)[1][off:off+4]
                 if entry[0]==255: continue
                 key=int.from_bytes(entry[1:3],"big")
                 lines.append(f"{key:04X}: " + " / ".join(catalog.get(key,["Unknown"])))
