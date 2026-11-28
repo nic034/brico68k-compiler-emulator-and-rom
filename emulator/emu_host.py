@@ -100,6 +100,14 @@ class Core:
             raise ValueError(f"cartridge refused by the core ({len(cart.data)} bytes)")
         self.cart = cart
 
+    def load_card_image(self, common, cis=b""):
+        if len(common) != 2048:
+            raise ValueError("Current AES card model supports exactly 2 KiB")
+        loader = getattr(self.lib, "neo_load_card", None)
+        if loader is None:
+            raise ValueError("Core does not support memory cards")
+        loader(bytes(common), bytes(cis), len(cis))
+
     def load_card(self, profile):
         loader = getattr(self.lib, "neo_load_card", None)
         if loader is not None:
