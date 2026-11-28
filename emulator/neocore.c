@@ -72,7 +72,8 @@ static uint16_t vram[0x10000];
 static uint16_t vram_offset, vram_read_buffer, vram_modulo;
 static uint8_t  latch[8];                    /* system latch HC259 outputs */
 static int      card_present;
-static uint8_t  card_common[0x800], card_cis[0x40];
+static uint8_t  card_common[0x4000], card_cis[0x40];
+static unsigned card_common_len = 0x800;
 static unsigned card_cis_len;
 static uint8_t  anim_speed, anim_disabled, anim_frame_counter, anim_counter;
 static uint8_t  irq_vbl, irq_tmr, irq3, tmr_ctrl;
@@ -474,7 +475,7 @@ static unsigned read16(unsigned a, int lsb_only)
 	if (a < 0xC00000) {
 		if (card_present && !lsb_only) {
 			unsigned offset = (a - 0x800000) >> 1;         /* card A0 = 68000 A1 */
-			if (latch[4]) return 0xFF00 | card_common[offset & 0x7FF];
+			if (latch[4]) return 0xFF00 | card_common[offset % card_common_len];
 			if ((offset & 1) == 0 && offset / 2 < card_cis_len)
 				return 0xFF00 | card_cis[offset / 2];
 		}
@@ -611,12 +612,19 @@ static void host_update(void)
 
 /* ---- exported API ----------------------------------------------------- */
 EXPORT int neo_version(void) { return 1; }
+EXPORT int neo_load_card_sized(const uint8_t *common, int len, const uint8_t *cis, int cis_len)
+{
+    if (common && len != 2048 && len != 4096 && len != 8192 && len != 16384) return -1;
+    card_present = common != NULL;
+    card_common_len = common ? (unsigned)len : 2048;
+    if (card_present) memcpy(card_common, common, card_common_len);
+    card_cis_len = cis && cis_len > 0 && cis_len <= (int)sizeof(card_cis) ? (unsigned)cis_len : 0;
+    if (card_cis_len) memcpy(card_cis, cis, card_cis_len);
+    return 0;
+}
 EXPORT void neo_load_card(const uint8_t *common, const uint8_t *cis, int cis_len)
 {
-	card_present = common != NULL;
-	if (card_present) memcpy(card_common, common, sizeof(card_common));
-	card_cis_len = cis && cis_len > 0 && cis_len <= (int)sizeof(card_cis) ? (unsigned)cis_len : 0;
-	if (card_cis_len) memcpy(card_cis, cis, card_cis_len);
+    neo_load_card_sized(common, 2048, cis, cis_len);
 }
 
 EXPORT int neo_load_bios(const uint8_t *data, int len)
