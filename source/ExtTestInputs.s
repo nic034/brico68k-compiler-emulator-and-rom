@@ -196,3 +196,80 @@ EXT_TEST_INPUTS:
 .lblMcWE:
 	dc.b "write enabled", 10, 0
 	even
+
+
+; Read-only card probe. P1 = word index (0..16320), P2=0 common / 1 attribute.
+; 64 words max, full bus values preserved. No stack or writes to card.
+; Reference: https://wiki.neogeodev.org/index.php?title=Memory_card
+    global EXT_CARD_INFO
+EXT_CARD_INFO:
+    move.l (BRICO_COMMAND_PARAM_1).l,d5
+    cmpi.l #16320,d5
+    bhi .bad
+    move.l (BRICO_COMMAND_PARAM_2).l,d7
+    cmpi.l #1,d7
+    bhi .bad
+    move.b REG_STATUS_B,d6
+    andi.b #$30,d6
+    bne .absent
+    move.b d0,$3A0015
+    move.b d0,$3A0007
+    move.b d0,$3A0019
+    Print "STATUS_B=$"
+    moveq #0,d0
+    move.b REG_STATUS_B,d0
+    JsrA6 printWord
+    PrintLn ""
+    Print "WORD OFFSET=$"
+    move.l d5,d0
+    JsrA6 printLong
+    PrintLn ""
+    tst.l d7
+    beq .common
+    PrintLn "ATTRIBUTE (raw; UID not established)"
+    move.b d0,$3A0009
+    bra .start
+.common:
+    PrintLn "COMMON (raw; contents are not a hardware UID)"
+.start:
+    add.l d5,d5
+    addi.l #$800000,d5
+    movea.l d5,a4
+    moveq #63,d5
+.next:
+    WatchDog
+    move.b REG_STATUS_B,d0
+    andi.b #$30,d0
+    bne .removed
+    move.w (a4),d6
+    nop
+    nop
+    cmp.w (a4),d6
+    bne .unstable
+    addq.l #2,a4
+    moveq #0,d0
+    move.w d6,d0
+    JsrA6 printWord
+    Print " "
+    dbra d5,.next
+    move.b d0,$3A0019
+    PrintLn ""
+    PrintLn "=> INFO: raw sample; no hardware serial confirmed"
+    jmp EOT_AND_WAIT
+.removed:
+    move.b d0,$3A0019
+    PrintLn ""
+    PrintLn "=> CHECK: card detect changed"
+    jmp EOT_AND_WAIT
+.unstable:
+    move.b d0,$3A0019
+    PrintLn ""
+    PrintLn "=> CHECK: repeated word differs"
+    jmp EOT_AND_WAIT
+.absent:
+    PrintLn "=> N/A: card absent or partially inserted"
+    jmp EOT_AND_WAIT
+.bad:
+    PrintLn "=> ERROR: P1=0..16320, P2=0 common or 1 attribute"
+    jmp EOT_AND_WAIT
+    even
