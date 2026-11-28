@@ -2640,6 +2640,13 @@ class Core:
     def load_card_image(self, common, cis=b""):
         if len(common) not in (2048, 4096, 8192, 16384):
             raise ValueError("Unsupported SRAM capacity")
+        sized = getattr(self.lib, "neo_load_card_sized", None) if self.kind == "C" else None
+        if sized is not None:
+            sized.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+            sized.restype = ctypes.c_int
+            if sized(bytes(common), len(common), bytes(cis), len(cis)) != 0:
+                raise ValueError("Native core rejected SRAM image")
+            return
         if self.kind != "python" and len(common) != 2048:
             raise ValueError("Larger cards require the Python core; C ABI remains 2 KiB")
         loader = getattr(self.lib, "neo_load_card", None)
