@@ -331,12 +331,12 @@ EXT_CARD_DUMP:
     lsr.b #4,d0
     lea .digits(pc),a3
     move.b (a3,d0.w),d0
-    PortWriteD0
+    InlinePortWriteD0
     moveq #0,d0
     move.b d6,d0
     andi.b #15,d0
     move.b (a3,d0.w),d0
-    PortWriteD0
+    InlinePortWriteD0
     Print " "
     cmpi.w #8,d7
     bne .next
