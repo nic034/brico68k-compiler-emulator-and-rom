@@ -97,6 +97,7 @@ EXTENSIONS_TABLE:
 	DECLARE_EXTENSION EXT_WRITE_B, 			BRICO_EXT_OUTPUT_TYPE_VOID,		"WriteB",			"Writes the low byte of P1 at address P2. No WRAM."
 	DECLARE_EXTENSION EXT_MEMDUMP, 			BRICO_EXT_OUTPUT_TYPE_DUMP,		"Dump",				"Words from address P1 (even), count P2, max 2045 (BricoNeo buffer). No WRAM."
 	DECLARE_EXTENSION EXT_TEST_INPUTS,		BRICO_EXT_OUTPUT_TYPE_STRING,	"TestInp",			"Controllers, memory card detect, AES/MVS (NEO-F0, NEO-C1). No WRAM."
+	DECLARE_EXTENSION EXT_CARD_INFO, BRICO_EXT_OUTPUT_TYPE_STRING, "CardInfo", "Read-only card probe: P1 word offset 0..16320, P2=0 common or 1 attribute. 64 words. No WRAM."
 	DECLARE_EXTENSION EXT_TEST_AUDIO,		BRICO_EXT_OUTPUT_TYPE_STRING,	"TestAudio",		"Z80 handshake, then left/right/centre beeps ~1 s each; a new command stops them. Needs WRAM (stack)."
 	DECLARE_EXTENSION EXT_TEST_FM,			BRICO_EXT_OUTPUT_TYPE_VOID,		"TestFM",			"Eyecatcher music, Z80 command $02 (SM1 on MVS, cartridge M1 on AES), channels FM1-FM4. No WRAM."
 	DECLARE_EXTENSION EXT_TEST_SSG,			BRICO_EXT_OUTPUT_TYPE_VOID,		"TestSsg",			"Coin chime, Z80 command $7F (SM1 on MVS; on AES the cartridge M1 decides): timer A, SSG A-C, noise. No WRAM."
