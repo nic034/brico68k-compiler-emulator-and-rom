@@ -1,0 +1,33 @@
+name: CardInfo ROM build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build local ROM
+        run: python Brico68k_Compiler.py --cli
+      - name: Verify ROM size and command registration
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib
+          p = Path('output/ROM.BIO')
+          data = p.read_bytes()
+          assert len(data) == 131072, len(data)
+          assert b'CardInfo\x00' in data
+          print(hashlib.sha256(data).hexdigest())
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Brico68k-CardInfo-ROM
+          path: output/ROM.BIO
+          if-no-files-found: error
