@@ -1175,6 +1175,89 @@ def main_gui(rom_arg=None):
     ttk.Label(mc, textvariable=mc_status, style="CardMuted.TLabel").pack(anchor="w", pady=4)
     ttk.Label(mc, text="USB SRAM reader requires a compatible Windows driver; direct hardware access is not yet supported.", style="CardMuted.TLabel", wraplength=600).pack(anchor="w")
 
+    def mc_find():
+        from tkinter import simpledialog
+        query = simpledialog.askstring("Find", "Hex bytes or ASCII prefixed with text:")
+        if not query: return
+        try:
+            needle = query[5:].encode("ascii") if query.startswith("text:") else bytes.fromhex(query)
+            if not needle: raise ValueError("Empty search")
+            start = int(mc_offset.get(), 16)
+            data = mc_state["data"]
+            off = data.find(needle, start+1)
+            if off < 0: off = data.find(needle)
+            if off < 0: raise ValueError("Not found")
+            mc_offset.set(f"{off:04X}")
+            mc_text.see(f"{off//16+2}.0")
+        except (ValueError, UnicodeError) as exc: messagebox.showerror("Find", str(exc))
+    def mc_compare():
+        name = filedialog.askopenfilename(title="Compare raw card image")
+        if not name: return
+        try:
+            with open(name, "rb") as stream: other = stream.read(16385)
+            data = mc_state["data"]
+            if len(other) != len(data): raise ValueError("Image sizes differ")
+            mc_text.tag_remove("difference", "1.0", "end")
+            mc_text.tag_configure("difference", background="#ffe6a0")
+            count = 0
+            for off, (a,b) in enumerate(zip(data,other)):
+                if a != b:
+                    row, col = divmod(off,16)
+                    start = 10+3*col+(col>=8)
+                    mc_text.tag_add("difference", f"{row+2}.{start}", f"{row+2}.{start+2}")
+                    count += 1
+            mc_status.set(f"{len(data)} bytes | {count} differences (yellow)")
+        except (OSError, ValueError) as exc: messagebox.showerror("Compare", str(exc))
+    def mc_inspect():
+        import hashlib
+        data = bytes(mc_state["data"])
+        if not data: return
+        signature = data.find(b"NEO-GEO",0,64)
+        lines = [f"Size: {len(data)} bytes", f"SHA256: {hashlib.sha256(data).hexdigest()}",
+                 f"NEO-GEO header signature: {signature:04X}" if signature >= 0 else "NEO-GEO header signature: not found",
+                 "Header ASCII: " + "".join(chr(x) if 32 <= x <= 126 else "." for x in data[:64]),
+                 "Directory raw entries (offset 0040, 32 x 4 bytes):"]
+        for off in range(64,192,4):
+            entry = data[off:off+4]
+            if entry not in (b"\\x00"*4,b"\\xff"*4):
+                lines.append(f"{off:04X}: {entry.hex(' ').upper()}")
+        fat1, fat2 = data[192:256], data[256:320]
+        lines.extend([f"FAT copies equal: {fat1 == fat2}", f"FAT raw sums modulo 256: {sum(fat1)&255:02X} / {sum(fat2)&255:02X}",
+                      "Raw sums are diagnostic only; stored checksum validity not established."])
+        messagebox.showinfo("Card analysis", "\n".join(lines))
+    def mc_cis():
+        name = filedialog.askopenfilename(title="Open packed CIS attribute bytes")
+        if not name: return
+        try:
+            with open(name,"rb") as stream: data = stream.read(16385)
+            if len(data)>16384: raise ValueError("CIS too large")
+            lines=[]; i=0
+            while i<len(data):
+                off=i; code=data[i]; i+=1
+                if code==255: lines.append(f"{off:04X}: END"); break
+                if code==0: continue
+                if i>=len(data): raise ValueError("Truncated tuple length")
+                n=data[i]; i+=1
+                if i+n>len(data): raise ValueError("Truncated tuple payload")
+                lines.append(f"{off:04X}: tuple {code:02X} len {n}: {data[i:i+n].hex(' ')}")
+                i+=n
+            messagebox.showinfo("CIS (packed bytes)", "\n".join(lines[:100]) or "No tuples")
+        except (OSError,ValueError) as exc: messagebox.showerror("CIS",str(exc))
+    def mc_readers():
+        import subprocess
+        if os.name != "nt":
+            messagebox.showinfo("Readers", "Windows device inventory only."); return
+        try:
+            result = subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",
+                "Get-PnpDevice -PresentOnly | Where-Object {$_.FriendlyName -match 'PCMCIA|PC Card|SRAM|Card Reader'} | Select-Object Status,FriendlyName,InstanceId | Format-List"],
+                capture_output=True,text=True,timeout=15,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+            if result.returncode: raise OSError(result.stderr)
+            messagebox.showinfo("Reader candidates (not verified SRAM compatible)",result.stdout.strip() or "No matching devices")
+        except (OSError,subprocess.TimeoutExpired) as exc: messagebox.showerror("Readers",str(exc))
+    mc_tools = ttk.Frame(mc); mc_tools.pack(fill="x")
+    for label, action in (("Find",mc_find),("Compare",mc_compare),("Analyze SNK",mc_inspect),("Open CIS",mc_cis),("Detect readers",mc_readers)):
+        ttk.Button(mc_tools,text=label,command=action).pack(side="left",padx=2)
+
     for cv, s in ((thumb, 0.8), (big, 2.0), (cprev, 0.6)):
         st["screens"].append([cv, s, [cv.create_rectangle(0, 0, 0, 0, outline="", fill="#000000") for _ in range(224)]])
     # tile layers (fix + sprites): one image over the line rectangles of each screen, transparent
