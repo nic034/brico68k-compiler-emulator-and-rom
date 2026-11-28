@@ -1219,8 +1219,8 @@ def main_gui(rom_arg=None):
                  "Directory raw entries (offset 0040, 32 x 4 bytes):"]
         for off in range(64,192,4):
             entry = data[off:off+4]
-            if entry not in (b"\\x00"*4,b"\\xff"*4):
-                lines.append(f"{off:04X}: {entry.hex(' ').upper()}")
+            if entry[0] != 255:
+                lines.append(f"{off:04X}: NGH {int.from_bytes(entry[1:3], 'big'):04X}, sub {entry[0]}, block {entry[3]}")
         fat1, fat2 = data[192:256], data[256:320]
         lines.extend([f"Owner (fixture layout): {data[0x10:0x20].decode('ascii',errors='replace').strip()}",
                       f"Region byte: {data[0x30]:02X}",
@@ -1267,9 +1267,32 @@ def main_gui(rom_arg=None):
             if not st["core"]: raise ValueError("Power on the emulator first")
             if st.get("busy_t0") is not None: raise ValueError("Wait for the current command")
             st["core"].load_card_image(bytes(mc_state["data"]))
-            mc_status.set("Custom 2 KiB image mounted read-only; profile change or power-on may replace it.")
+            mc_status.set("Custom image mounted read-only; profile change or power-on may replace it.")
         except ValueError as exc: messagebox.showerror("Mount", str(exc))
     ttk.Button(mc_tools, text="Mount read-only", command=mc_mount).pack(side="left", padx=2)
+
+    def mc_ngh():
+        import csv
+        name = filedialog.askopenfilename(title="Open verified NGH catalog (CSV: ngh,title)")
+        if not name: return
+        try:
+            with open(name, encoding="utf-8-sig", newline="") as stream:
+                catalog = {}
+                for row in csv.DictReader(stream):
+                    key = int(row["ngh"].strip(), 16)
+                    catalog.setdefault(key, []).append(row["title"])
+            data = mc_state["data"]
+            if len(data)<192 or data[0x20:0x2e:2]!=b"NEO-GEO":
+                raise ValueError("No recognized SNK header")
+            lines = []
+            for off in range(64,192,4):
+                entry = data[off:off+4]
+                if entry[0]==255: continue
+                key=int.from_bytes(entry[1:3],"big")
+                lines.append(f"{key:04X}: " + " / ".join(catalog.get(key,["Unknown"])))
+            messagebox.showinfo("NGH catalog", "\n".join(lines) or "No entries")
+        except (OSError, ValueError, KeyError) as exc: messagebox.showerror("NGH",str(exc))
+    ttk.Button(mc_tools,text="NGH catalog",command=mc_ngh).pack(side="left",padx=2)
 
     for cv, s in ((thumb, 0.8), (big, 2.0), (cprev, 0.6)):
         st["screens"].append([cv, s, [cv.create_rectangle(0, 0, 0, 0, outline="", fill="#000000") for _ in range(224)]])
