@@ -101,8 +101,10 @@ class Core:
         self.cart = cart
 
     def load_card_image(self, common, cis=b""):
-        if len(common) != 2048:
-            raise ValueError("Current AES card model supports exactly 2 KiB")
+        if len(common) not in (2048, 4096, 8192, 16384):
+            raise ValueError("Unsupported SRAM capacity")
+        if self.kind != "python" and len(common) != 2048:
+            raise ValueError("Larger cards require the Python core; C ABI remains 2 KiB")
         loader = getattr(self.lib, "neo_load_card", None)
         if loader is None:
             raise ValueError("Core does not support memory cards")
