@@ -1086,6 +1086,95 @@ def main_gui(rom_arg=None):
     cartf = ttk.Frame(nb, style="Card.TFrame", padding=14); nb.add(cartf, text="Cartridge")
     sett = ttk.Frame(nb, style="Card.TFrame", padding=14); nb.add(sett, text="Settings")
 
+    # Memory card image editor: independent of the emulated console.
+    from tkinter import messagebox
+    import os
+    import tempfile
+    from pathlib import Path
+    mc = ttk.Frame(nb, style="Card.TFrame", padding=10)
+    nb.add(mc, text="Memory Card")
+    mc_state = {"data": bytearray(), "original": b"", "path": None}
+    mc_status = tk.StringVar(value="Open a raw SRAM image or read a reader-exposed file.")
+    mc_offset = tk.StringVar(value="0000")
+    mc_value = tk.StringVar()
+    mc_bar = ttk.Frame(mc); mc_bar.pack(fill="x")
+    mc_view = ttk.Frame(mc); mc_view.pack(fill="both", expand=True, pady=8)
+    mc_text = tk.Text(mc_view, font=("Consolas", 10), wrap="none", width=78, height=20)
+    mc_scroll = ttk.Scrollbar(mc_view, command=mc_text.yview)
+    mc_text.configure(yscrollcommand=mc_scroll.set)
+    mc_scroll.pack(side="right", fill="y"); mc_text.pack(side="left", fill="both", expand=True)
+    mc_text.tag_configure("changed", foreground="#d02020")
+    mc_text.configure(state="disabled")
+    def mc_refresh():
+        pos = mc_text.yview()[0]
+        mc_text.configure(state="normal"); mc_text.delete("1.0", "end")
+        data, original = mc_state["data"], mc_state["original"]
+        mc_text.insert("end", "OFFSET    00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F   ASCII\n")
+        for off in range(0, len(data), 16):
+            row = data[off:off+16]
+            mc_text.insert("end", f"{off:08X}  ")
+            for j, v in enumerate(row):
+                if j == 8: mc_text.insert("end", " ")
+                mc_text.insert("end", f"{v:02X}", "changed" if v != original[off+j] else ())
+                mc_text.insert("end", " ")
+            mc_text.insert("end", "  ")
+            for j, v in enumerate(row):
+                mc_text.insert("end", chr(v) if 32 <= v <= 126 else ".", "changed" if v != original[off+j] else ())
+            mc_text.insert("end", "\n")
+        mc_text.configure(state="disabled"); mc_text.yview_moveto(pos)
+        changed = sum(a != b for a,b in zip(data, original))
+        mc_status.set(f"{len(data)} bytes | {changed} modified | CPU base 00800000, stride 2")
+    def mc_discard():
+        return bytes(mc_state["data"]) == mc_state["original"] or messagebox.askyesno("Memory Card", "Discard unsaved edits?")
+    def mc_open():
+        if not mc_discard(): return
+        name = filedialog.askopenfilename(title="Raw SRAM dump / reader-exported image", filetypes=[("Raw card images", "*.neo *.bin *.img *.sav"), ("All files", "*")])
+        if not name: return
+        try:
+            with open(name, "rb") as stream: data = stream.read(16385)
+            if len(data) not in (2048,4096,8192,16384): raise ValueError("Expected raw 2/4/8/16 KiB SRAM image; no container or ATA disk image.")
+            mc_state.update(data=bytearray(data), original=data, path=name)
+            mc_refresh()
+        except (OSError, ValueError) as exc: messagebox.showerror("Memory Card", str(exc))
+    def mc_edit():
+        try:
+            off = int(mc_offset.get(),16); value = bytes.fromhex(mc_value.get())
+            if not value or off < 0 or off+len(value)>len(mc_state["data"]): raise ValueError("Edit outside image")
+            mc_state["data"][off:off+len(value)] = value
+            mc_refresh()
+        except ValueError as exc: messagebox.showerror("Memory Card", str(exc))
+    def mc_save():
+        if not mc_state["data"]: return
+        name = filedialog.asksaveasfilename(title="Save raw image (not physical card)", defaultextension=".neo")
+        if not name: return
+        tmp = None
+        try:
+            target = Path(name)
+            if mc_state["path"] and target.resolve() == Path(mc_state["path"]).resolve():
+                raise ValueError("Save to a new file to preserve the original dump.")
+            if os.name == "nt" and str(target).startswith(("\\\\.\\", "\\\\?\\")):
+                raise ValueError("Device paths are not supported for writing.")
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
+                tmp = out.name; out.write(mc_state["data"]); out.flush(); os.fsync(out.fileno())
+            os.replace(tmp, target); tmp = None
+            mc_state.update(original=bytes(mc_state["data"]), path=name); mc_refresh()
+        except (OSError, ValueError) as exc: messagebox.showerror("Memory Card", str(exc))
+        finally:
+            if tmp and os.path.exists(tmp): os.unlink(tmp)
+    def mc_revert():
+        mc_state["data"] = bytearray(mc_state["original"]); mc_refresh()
+    ttk.Button(mc_bar, text="Open dump / reader file", command=mc_open).pack(side="left")
+    ttk.Button(mc_bar, text="Save as", command=mc_save).pack(side="left", padx=4)
+    ttk.Button(mc_bar, text="Revert edits", command=mc_revert).pack(side="left")
+    mc_editbar = ttk.Frame(mc); mc_editbar.pack(fill="x")
+    ttk.Label(mc_editbar, text="Offset (hex)").pack(side="left")
+    ttk.Entry(mc_editbar, textvariable=mc_offset, width=9).pack(side="left", padx=4)
+    ttk.Label(mc_editbar, text="Bytes (hex)").pack(side="left")
+    ttk.Entry(mc_editbar, textvariable=mc_value, width=24).pack(side="left", padx=4)
+    ttk.Button(mc_editbar, text="Apply", command=mc_edit).pack(side="left")
+    ttk.Label(mc, textvariable=mc_status, style="CardMuted.TLabel").pack(anchor="w", pady=4)
+    ttk.Label(mc, text="USB SRAM reader requires a compatible Windows driver; direct hardware access is not yet supported.", style="CardMuted.TLabel", wraplength=600).pack(anchor="w")
+
     for cv, s in ((thumb, 0.8), (big, 2.0), (cprev, 0.6)):
         st["screens"].append([cv, s, [cv.create_rectangle(0, 0, 0, 0, outline="", fill="#000000") for _ in range(224)]])
     # tile layers (fix + sprites): one image over the line rectangles of each screen, transparent
