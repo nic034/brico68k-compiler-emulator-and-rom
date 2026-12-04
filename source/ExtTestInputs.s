@@ -278,18 +278,29 @@ EXT_CARD_INFO:
     even
 
 
-; CardDump P1=aligned card byte offset, P2=plane (0 common, 1 attribute).
-; 256 bytes/page: 16 rows of 16 bytes, under 2048 host output words.
-; Low lane only; CardInfo remains available for raw 16-bit inspection.
+; ------------------------------------------------------------------------
+; CardDump - memory card hex dump, read only.
+; P1 = card byte offset, $0000-$3F00 in steps of $100; P2 = 0 common, 1 attribute.
+; One page = 256 card bytes = 16 rows of 16, each row led by the CPU address
+; of its first byte ($800000 + 2 x offset): the card sits on the low byte lane
+; (D0-D7), one card byte per 68000 word (wiki "Memory card"). CardInfo shows
+; the raw 16-bit words. About 1000 output words a page (BricoNeo ring: 2047).
+; Same safeguards as CardInfo: writes locked (REG_CRDLOCK1/2) before the first
+; read, card detect checked before every byte, each word read twice (a
+; difference is reported, not retried), common mode restored on every exit
+; after the lock. Card writes: none. No WRAM: d5-d7, a3, a4 only (printLong:
+; d0, d2, d4, a0; Print: d0, a0, a6).
+; Reference: https://wiki.neogeodev.org/index.php?title=Memory_card
+; ------------------------------------------------------------------------
     global EXT_CARD_DUMP
 EXT_CARD_DUMP:
-    move.l (BRICO_COMMAND_PARAM_1).l,d5
+    move.l (BRICO_COMMAND_PARAM_1).l,d5	; parameters first: cleared after 1 ms
+    move.l (BRICO_COMMAND_PARAM_2).l,d7
     cmpi.l #$3F00,d5
     bhi .bad
     move.l d5,d0
     andi.l #$FF,d0
     bne .bad
-    move.l (BRICO_COMMAND_PARAM_2).l,d7
     cmpi.l #1,d7
     bhi .bad
     move.b REG_STATUS_B,d0

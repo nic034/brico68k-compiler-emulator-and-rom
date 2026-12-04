@@ -8,7 +8,7 @@ CART:   Tiles for the screen: generated here (S: a 5 x 7 font at the ASCII codes
 0x1234
 [eot, 0 ms emulated]
 > Version
-Brico68k 1.35-nic034-24 - Nic034 fork (Nicolas), not an Aurelien34 release
+Brico68k 1.35-nic034-25 - Nic034 fork (Nicolas), not an Aurelien34 release
 Based on Aurelien34/Brico68k 1.35 (1b72deb): the BricoNeo shows 1.35
 Source: github.com/nic034/brico68k-compiler-emulator-and-rom
 
@@ -190,6 +190,11 @@ Memory card / Hardware mode (STATUS_B $380000)
 
 [eot, 8 ms emulated]
 > CardInfo 0 0
+=> N/A: card absent or partially inserted
+
+[eot, 0 ms emulated]
+; memory card: first page of the common plane (N/A without a card; bench/CARDINFO.md for the whole card)
+> CardDump 0 0
 => N/A: card absent or partially inserted
 
 [eot, 0 ms emulated]

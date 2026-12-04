@@ -12,7 +12,7 @@ Brico16Bits code expects (see "How the ROM must talk to the BricoNeo" below).
 | Path | What it is |
 |---|---|
 | `Brico68k_Compiler.py` | Brico68k Compiler 1.7 (Python 3.8+, standard library only, Tk window) |
-| `Brico68k_Emulator.py` | Brico68k Emulator 1.28 (pure Python, no DLL): emulated AES with test cartridges, diagnostic PROG board and read-only memory card profiles |
+| `Brico68k_Emulator.py` | Brico68k Emulator 1.29 (pure Python, no DLL): emulated AES with test cartridges, diagnostic PROG board and read-only memory card profiles |
 | `rom/ROM.BIO` | Ready-to-use ROM, 128 KB, loaded whole by the BricoNeo: the code, each 32 KB quarter padded with its own byte, and the TestBus CRC table filled by Brico68k Compiler (SHA-256 in `rom/ROM.BIO.sha256`) |
 | `brico16bits/` | Optional Brico16Bits patch (EXCPT: 68000 exception reports). Syntax-checked only, not built for the Pico, not run |
 | `source/` | Firmware source used to build that ROM (vasm Motorola syntax) |
@@ -258,7 +258,7 @@ its track, or the other parts on that bus: the message cannot tell which.
 **Space first.** The code uses the whole 128 KB image the BricoNeo serves
 (Brico16Bits `FLASH_IMAGE_SIZE`; Aurelien confirmed the 128 KB limit). It must end before `$1FF00`:
 `$1FF00` and `$1FF02` are the BricoNeo output ports (a read there is an EOT / arms an output word).
-With the 35 extensions of 1.35-nic034-24, **88,204 bytes are free**. Brico68k Compiler prints the
+With the 36 extensions of 1.35-nic034-25, **87,382 bytes are free**. Brico68k Compiler prints the
 free space after each build. Calls between files are absolute (`JsrA6`, `PrintText`, `jmp
 EOT_AND_WAIT`...): a PC-relative jump only reaches +/-32 KB, and vlink stops with "doesn't fit
 into 16 bits" if one is too far. `source/Brico68k.ld` puts the header, the print and screen
@@ -402,7 +402,7 @@ With `CORE=python` or `CORE=emulator/build/libneocore_test.so` the check adds 10
 buttons, memory card states), which the AES model never reaches otherwise. With the Python core
 the check takes much longer than with the C core.
 
-## ROM contents: 35 extensions
+## ROM contents: 36 extensions
 
 Commands are typed on the Brico16Bits console; any command is repeated with `*Command` (the
 BricoNeo's loop mode), so no test has a loop option of its own. "No WRAM" means the test never relies on
@@ -414,6 +414,7 @@ work RAM (no stack), so it still runs on a board with dead WRAM.
 | Echo, Read, Write, WriteB, Dump | yes | Link check and raw memory access. Odd addresses are handled. Dump: at most 2045 words (BricoNeo buffer: 2048 words, address included). |
 | TestInp | yes | Controllers, memory card detect, AES/MVS mode |
 | **CardInfo** | yes | Read-only sample of 64 raw words from memory card common or attribute space. P1 is a word offset (0–16320). P2 is 0 for common, 1 for attribute. [Procedure and output](bench/CARDINFO.md) |
+| **CardDump** | yes | Memory card hex dump, read only: one page of 256 card bytes (low byte lane), 16 rows of 16, each led by its CPU address. P1 = byte offset `$0000`-`$3F00` in steps of `$100`, P2 = 0 common or 1 attribute. Same safeguards as CardInfo. `tools/card_dump.py` rebuilds the card image (`.bin`) from the pages of a PuTTY log. [Procedure](bench/CARDINFO.md#carddump) |
 | TestWRAM / TestBRAM / TestPRAM | yes | One suite (see below): data bus walking 1/0, byte writes (not palette), each address line named, March C- $5555/$AAAA on every word. PRAM: both banks + bank select. TestBRAM is MVS only and destructive. |
 | **TestVRAM** | yes | All VRAM in one test, replaces TestVRAML/U and MarchVRAML/U (see below) |
 | TestLSPC | yes | LSPC2-A2 registers, VRAM auto-increment |
@@ -431,7 +432,7 @@ work RAM (no stack), so it still runs on a board with dead WRAM.
 | **TestVectors** | yes | Vector table switch `$000000-$00007F`, system ROM / cartridge (`REG_SWPBIOS`, `REG_SWPROM`): compares the 32 vectors with `$C00000` in both positions and back. Read only |
 | **TestBus** | yes | BIOS socket, 68000 -> BricoNeo: CRC-32 of each 32 KB quarter of the image (table written by Brico68k Compiler), A15 / A16 probes; checked at boot too, 16 screen bands on an A15 / A16 fault (see below) |
 | **CartTest** | yes | Game cartridge P bus D0-D15, read only (never writes): P1 by the security code (names stuck / open lines), P2 activity |
-| **Version** | yes | The fork version (`1.35-nic034-24`), the upstream base and the source. Also in the `?` list |
+| **Version** | yes | The fork version (`1.35-nic034-25`), the upstream base and the source. Also in the `?` list |
 | **TestGfxRom** | yes | The game's graphics ROMs through the cartridge port: one row per C ROM chip pair, one column per tile address bit (base tile, then bit 0-15 flipped), the S ROM tile bits 0-11 below, colours coded per bit plane. No pass / fail (the 68000 cannot read the C, S or V ROMs): compare the TV with the emulator's picture of the same game set (`--cart SET --run TestGfxRom --png ref.png`). P1 tile bits per pair (16 = 4 MB chips), P2 pairs (8), P3 blank fix tile. **Picture mode**: `TestGfxRom $10E000` after the console script of `tools/gfxrom_scan.py` (see below): one band per chip pair, pictures of the game in a palette of its P ROM |
 | **TestGfxAuto** | yes | Scrolls through the game's C ROMs until the BricoNeo sends another command: pages of 20 columns of 14 consecutive tiles, 1 s each, 20 pages per chip pair, pair after pair, again and again. Fixed ramp palette (the 68000 cannot find the game's palettes reliably). No PC needed; empty or colourless pages = that chip pair. P1 tile bits per pair (16), P2 pairs (8), P3 blank fix tile |
 | **TestSnd** | yes | The game's M1 / V ROMs through its own sound driver: Z80 commands P1 to P2 (default `$20-$2F`), P3 tenths of a second each (up to 600: a whole piece of music), after the EOT, then again (driver reset `$03` between rounds) until another command; listen (a sound silent, cut or noisy: its V ROM area). A new command stops it. Not heard in the emulator |
@@ -441,7 +442,7 @@ work RAM (no stack), so it still runs on a board with dead WRAM.
 
 Bold entries are new in this repository.
 
-The code ends before `$1FF00` (fork 1.35-nic034-24, 128 KB image, no NeoDiag flag `$0004`).
+The code ends before `$1FF00` (fork 1.35-nic034-25, 128 KB image, no NeoDiag flag `$0004`).
 
 **TestBus** (the image has no NeoDiag copies of the first 32 KB to read A15 / A16 from):
 - **at boot** (`busCheck`, 4 reads, < 1 ms): Brico68k Compiler stores, for one offset where the
@@ -684,9 +685,9 @@ Read from the Brico16Bits code (and Aurelien's review):
 
 | Component | Version used |
 |---|---|
-| Brico16Bits host firmware | [Aurelien34/Brico16Bits](https://github.com/Aurelien34/Brico16Bits) at `84f7840` (2026-11-09); re-read at `bf426f9` (2026-11-18, 68000 debugger v2) for -16: 128 KB image (`FLASH_IMAGE_SIZE`), `NeoDiagImageBuilder` only with flag `$0004`, output ports `$1FF00` / `$1FF02` (`DebugLink.cpp`), header offsets unchanged; the debugger patches only the official SNK BIOS. Works unmodified; the `brico16bits/` patch only improves exception reports. |
+| Brico16Bits host firmware | [Aurelien34/Brico16Bits](https://github.com/Aurelien34/Brico16Bits) at `84f7840` (2026-11-09); re-read at `bf426f9` (2026-11-18, 68000 debugger v2) for -16; checked again at `d82419f` (2026-11-30) for -25: only the mass storage changed since `bf426f9`; 128 KB image (`FLASH_IMAGE_SIZE`), `NeoDiagImageBuilder` only with flag `$0004`, output ports `$1FF00` / `$1FF02` (`DebugLink.cpp`), header offsets unchanged; the debugger patches only the official SNK BIOS. Works unmodified; the `brico16bits/` patch only improves exception reports. |
 | Brico68k upstream | [Aurelien34/Brico68k](https://github.com/Aurelien34/Brico68k) `main` at `52c1c92` (2026-11-02, BricoNeo 1.35 + PlayEyeSnd), plus `5643191` / `1b72deb` (2026-11-08: PlayEyeSnd renamed TestFM, new TestSsg). The `v1.34` tag (`434a447`) actually announces 1.33 with 13 extensions. |
-| This ROM | fork version **1.35-nic034-24** (also shown by the `Version` command), header version **1.35**, 35 extensions, flags `$0003`, SHA-256 `5f2c7139ccb7fab14ec8fdf32025d7e6487e080f31a906cf1ea17fb29708c585` |
+| This ROM | fork version **1.35-nic034-25** (also shown by the `Version` command), header version **1.35**, 36 extensions, flags `$0003`, SHA-256 `17f19584d6bdab9ce0ee691070d20b9228705482cda65b39767fc2c05b35f5f5` |
 | vasm / vlink | vasm 1.9d (Volker Barthelmann, Frank Wille), vlink 0.17a (Frank Wille), built from source with zig 0.17.0 |
 | Emulation | MAME 0.264, drivers `aes` and `neogeo` (MVS) |
 
@@ -709,7 +710,7 @@ Brico16Bits recognises the byte order.
 3. Drop `rom/ROM.BIO` at the root of the `BricoNeo` USB drive. The root loads it in RAM only
    and resets the console: your bank 0 is untouched, and the next power cycle brings it back.
    (Put it in a bank folder to keep it.)
-4. Type `?`. The Extensions section must list 35 commands, including `CardInfo`.
+4. Type `?`. The Extensions section must list 36 commands, including `CardInfo` and `CardDump`.
 5. Paste the whole of `bench/real_aes_session.txt` into the terminal. The `;` lines are comments
    and `Delay` waits, both built into the BricoNeo console.
 6. In the emulator, **Compare** tab > **Open real console log...** (or
@@ -745,8 +746,14 @@ BRICO_SOUND_ROM=000-lo.lo BRICO_GAME=/path/whp.zip BRICO_WAV=testsnd.wav python3
 (`-cart1` on `neogeo`): TestSnd then plays the game's own sound driver, recorded by `BRICO_WAV`
 (the first second is the boot).
 
-Verified in MAME, on `aes`, `aes` with the test cartridge, and `neogeo`: all extensions,
-each well under the 3 s host limit.
+Verified in MAME, on `aes`, `aes` with the test cartridge, and `neogeo`: all extensions up to -24,
+each well under the 3 s host limit (CardDump, new in -25: emulator only so far).
+
+`python emulator/test/test_card_dump.py [ROM] [C core]` is the CardDump bench: every byte of the
+NEO-IC8 fixture's eight pages against the bus, the CIS attribute plane, parameter bounds, a card
+pulled out during a page, an unstable read, the card register writes (locked, never unlocked,
+common mode back, no write in the card window), the rule check, and `tools/card_dump.py` on a
+PuTTY-style log (`emulator/make_fake_console_log.py --card snk`).
 
 - TestChip: identical to MAME (`aes`, with and without the test cartridge), and under every
   bench fault but one: the bench's palette address fault shares one store between both banks,
@@ -767,7 +774,8 @@ each well under the 3 s host limit.
   name a real fault correctly is still shown in simulation only. MAME stays the reference.
   **Everything added after -06 has not run on real hardware yet** (TestVectors, TestGfx,
   TestDecode, the chip references, TestBus, TestGfxRom / TestGfxAuto, TestSnd, TestPad,
-  StressRam): emulator and MAME 0.264 only. CardInfo was checked in the emulator and MAME 0.276.
+  StressRam): emulator and MAME 0.264 only. CardInfo was checked in the emulator and MAME 0.276;
+  CardDump in the emulator only (Python and C cores, `emulator/test/test_card_dump.py`).
   TestGfx gives the same picture as MAME pixel for
   pixel with the test cartridge. Not shown by that: the real L0 ROM (vertical shrink), real S and C
   tiles, and what a real LSPC does with sprite 0 (MAME draws it in the unused sprite slots of
@@ -777,6 +785,10 @@ each well under the 3 s host limit.
   slot address faults on a ROM. The test cartridge's softlist entry needs `<feature name="slot"
   value="rom"/>`: without it MAME 0.264 maps `$000100-$000103` to a protection handler that reads
   `$FFFF`.
+- **TestVectors**: the wiki ("Vector table swap") says that while the system ROM vectors are
+  mapped at `$000000`, `$C00000-$C0007F` shows the cartridge's P ROM instead, and that MAME (0.273)
+  does not emulate it. TestVectors compares `$000000` with `$C00000`: if the wiki is right, its
+  steps 1 and 3 report FAIL on a real console although the switch works. Not checked on hardware yet.
 - **TestWatchdog**: MAME emulates the watchdog on MVS only, although the AES has the same
   NEO-B1 watchdog (Brico16Bits' own `Reset` command relies on it). On AES in MAME the test
   reports "no reset"; on a real AES it must pass. Commands sent during the 1.5 s starve window

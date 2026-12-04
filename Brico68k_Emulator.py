@@ -65,7 +65,7 @@ import time
 from pathlib import Path
 
 APP_NAME = "Brico68k Emulator"
-APP_VERSION = "1.28"
+APP_VERSION = "1.29"
 TOOL_DIR = Path(__file__).resolve().parent
 WORK_DIR = TOOL_DIR / "brico68k_emulator"
 CONFIG_PATH = WORK_DIR / "config.json"
@@ -4056,6 +4056,8 @@ TESTS = {
                   varies="depends on the buttons held"),
     "TestInp": _t("Inputs and system", varies="depends on the controllers, switches and memory card plugged in"),
     "CardInfo": _t("Inputs and system", varies="depends on the sample offset, memory plane and card inserted"),
+    "CardDump": _t("Inputs and system", varies="depends on the page, memory plane and card inserted; "
+                                              "tools/card_dump.py rebuilds the card image from the pages of a log"),
     "TestStatusA": _t("Inputs and system", varies="depends on coins, service button and memory card"),
     "TestSystype": _t("Inputs and system", varies="depends on the board and its jumpers"),
     "TestVectors": _t("Inputs and system"),

@@ -25,6 +25,8 @@ TestSsg
 Delay 1000
 TestInp
 CardInfo 0 0
+; memory card: first page of the common plane (N/A without a card; bench/CARDINFO.md for the whole card)
+CardDump 0 0
 TestStatusA
 TestSystype
 TestVectors

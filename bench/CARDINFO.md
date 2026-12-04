@@ -1,13 +1,13 @@
-# CardInfo
+# CardInfo and CardDump
 
-Brico68k `1.35-nic034-24` samples memory cards on Neo Geo AES and MVS systems with a
+Brico68k `1.35-nic034-25` samples memory cards on Neo Geo AES and MVS systems with a
 card slot. The command reports the raw bus words for comparison between cards and runs.
 The firmware leaves serial number and CIS interpretation to the operator.
 
 ## On a console
 
 1. Copy `rom/ROM.BIO` to the root of the BricoNeo USB drive to load it in RAM. Open the
-   BricoNeo serial console with logging enabled. Run `Version` and confirm `1.35-nic034-24`.
+   BricoNeo serial console with logging enabled. Run `Version` and confirm `1.35-nic034-25`.
 2. Without a card, run `CardInfo 0 0` and expect `N/A`. Insert the card fully, run
    `TestInp` and check that both card-detect bits read 0. Record the card model and console
    revision with the raw output.
@@ -63,6 +63,8 @@ commercial JEIDA card.
 python Brico68k_Emulator.py --card snk --run "CardInfo 0 0" "CardInfo 64 0" "CardInfo 0 1"
 python Brico68k_Emulator.py --card cis --test "CardInfo 0 0" "CardInfo 0 1"
 python emulator/test/test_card_info.py
+python Brico68k_Emulator.py --card snk --run "CardDump $0000 0" "CardDump $0000 1"
+python emulator/test/test_card_dump.py
 ```
 
 To compare common data against MAME 0.276, export the 2 KiB fixture and give the bench
@@ -87,12 +89,19 @@ separately in Brico68k Emulator.
 - Attribute spacing and tuple encoding. [AMD PCMCIA Training Manual, volume 1](https://bitsavers.org/pdf/amd/pcmcia/AMD_PCMCIA_Training_Manual_Vol_1_1993.pdf), [Vikant SRAM card technical note](https://vikant.com/PCMCIA-SRAM-Card.pdf), [Linux PCMCIA tuple constants](https://kernel.googlesource.com/pub/scm/linux/kernel/git/efi/efi/+/refs/heads/bootloader-info/include/pcmcia/cistpl.h).
 - Reference emulator for the common image. [MAME Neo Geo driver](https://github.com/mamedev/mame/blob/master/src/mame/snk/neogeo.cpp).
 
-## CardDump (experimental source extension)
+## CardDump
 
-16 low-lane bytes per row, grouped 8+8, with the physical CPU address at left.
-Each command returns 256 bytes (16 rows, under the 2048-word host buffer).
-P1 is a card byte offset aligned to $100, P2 selects common (0) or attribute (1).
-The complete 2 KiB NEO-IC8 common image requires eight commands:
+`CardDump P1 P2` prints one page of the card as hex: 256 card bytes, 16 rows of 16 (8 + 8),
+each row led by the CPU address of its first byte (`$800000 + 2 × offset`). Only the low byte
+lane (D7–D0) is shown: one card byte per 68000 word, as an 8-bit NEO-IC8 is wired. Use
+CardInfo for the raw 16-bit words. P1 is the card byte offset, `$0000`–`$3F00` in steps of
+`$100`; P2 selects common (0) or attribute (1). It takes the same care as CardInfo: write gates
+locked before the first read, card detect checked before every byte, every word read twice
+(`=> CHECK: unstable read` on a difference, nothing retried), `=> CHECK: card removed` if the
+card goes, common mode restored, no write in the card window. About 1000 output words and
+14 ms a page (emulated).
+
+The 2 KiB common plane of a NEO-IC8 is eight pages. With PuTTY logging on, paste:
 
 ```text
 CardDump $0000 0
@@ -105,4 +114,22 @@ CardDump $0600 0
 CardDump $0700 0
 ```
 
-For larger cards, continue through $3F00 to cover the mapped 16 KiB low-lane window. This does not establish actual capacity or bank support. Attribute samples preserve the low-lane spacing; use CardInfo for raw bus words. CPU addresses increase by $20 per row. No card data writes. Compilation and emulator execution of this new extension are pending; rebuild ROM before use.
+Then rebuild the image from the log (one byte per card byte; `CardCompact` folds repeated rows):
+
+```sh
+python tools/card_dump.py CardFull putty.log --binary card.bin
+python tools/card_dump.py CardCompact putty.log --size 4096
+python tools/card_dump.py CardFull putty.log --plane attribute --size 2048
+```
+
+The tool keeps the rows of the plane asked for (each page starts with `COMMON - low byte` or
+`ATTRIBUTE - low byte`), ignores the colours and the echoed commands, lists the `CardDump`
+lines still missing, and stops if the same row was captured twice with different bytes (an
+unstable card read between two runs). For a larger card, go on up to `$3F00` (the 16 KiB
+low-lane window) and pass `--size`. When the image repeats (a 2 KiB card dumped as 4 KiB
+shows itself twice), the tool says so: a hint, not a capacity measure, since the data can
+repeat too. Attribute pages keep the low-lane spacing of the CPU window.
+
+Checked in Brico68k Emulator only (Python and C cores): `python emulator/test/test_card_dump.py`
+(pages against the bus, CIS attribute plane, bounds, removal, unstable read, register writes,
+rule check, the tool on a PuTTY-style log). Not run in MAME or on a real console yet.

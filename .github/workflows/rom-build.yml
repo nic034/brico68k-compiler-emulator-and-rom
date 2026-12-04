@@ -1,4 +1,4 @@
-name: CardInfo ROM build
+name: ROM build
 on:
   push:
     branches: [main]
@@ -9,8 +9,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
       - name: Build local ROM
@@ -22,9 +22,10 @@ jobs:
           python emulator/package_emulator.py "$RUNNER_TEMP/Brico68k_Emulator.py"
           cmp Brico68k_Emulator.py "$RUNNER_TEMP/Brico68k_Emulator.py"
           python emulator/test/test_card_info.py
-      - uses: actions/upload-artifact@v4
+          python emulator/test/test_card_dump.py
+      - uses: actions/upload-artifact@v7
         with:
-          name: Brico68k-CardInfo-ROM
+          name: Brico68k-ROM
           path: |
             rom/ROM.BIO
             rom/ROM.BIO.sha256

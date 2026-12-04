@@ -3,7 +3,8 @@ with the emulator standing in for the console. Used to check --compare without a
 It reproduces the Brico16Bits console output: banner with screen clear, coloured '> ' prompt,
 typed characters echoed one by one (with one typing error fixed by backspace), CR LF line ends,
 comments recoloured after Enter, [Timeout] on a timeout.
-Usage: python3 make_fake_console_log.py Brico68k_Emulator.py SCRIPT OUT [--fault SPEC]... [--z80 none]"""
+Usage: python3 make_fake_console_log.py Brico68k_Emulator.py SCRIPT OUT [--fault SPEC]... [--z80 none]
+                                       [--card none|snk|cis]"""
 import importlib.util, sys
 from pathlib import Path
 
@@ -14,8 +15,10 @@ args = sys.argv[4:]
 faults = [m.parse_fault(args[i + 1]) for i, x in enumerate(args) if x == "--fault"]
 rom = Path(m.default_rom()).read_bytes()
 core = m.Core(m.core_path()); core.load(rom); core.power_on()
-core.lib.neo_set_options(0 if "none" in args else 1, 1)
+core.lib.neo_set_options(0 if "--z80" in args and args[args.index("--z80") + 1] == "none" else 1, 1)
 m.apply_faults(core, faults)
+if "--card" in args:
+    core.load_card(args[args.index("--card") + 1])
 for _ in range(60):
     core.lib.neo_run_frame()
 host = m.Host(core, rom)

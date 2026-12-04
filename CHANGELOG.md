@@ -4,6 +4,50 @@ Newest first. Release notes used to be kept on Google Drive; they now live here 
 Upstream references stay the same unless stated: Aurelien34/Brico68k `52c1c92`,
 Aurelien34/Brico16Bits `5859d6b`.
 
+## 2026-12-04 - ROM 1.35-nic034-25 (CardDump) and Emulator 1.29
+
+**ROM 1.35-nic034-25** (SHA-256 `17f19584d6bdab9ce0ee691070d20b9228705482cda65b39767fc2c05b35f5f5`, 36 extensions, 87,382 bytes free)
+- **CardDump** (new, `ExtTestInputs.s`): memory card hex dump, read only. One page = 256 card
+  bytes (low byte lane), 16 rows of 16, each led by its CPU address; P1 = byte offset
+  `$0000-$3F00` step `$100`, P2 = 0 common / 1 attribute. Same safeguards as CardInfo (write
+  gates locked, card detect before every byte, double read reported as CHECK, common mode
+  restored, no write in the card window). No WRAM. ~1000 output words, 14 ms a page.
+  - Review before release: P1 and P2 are now both read before any check (the BricoNeo clears
+    them after 1 ms; P2 used to be read after the P1 checks), header comment with the
+    registers used, description aligned with the other commands (`No WRAM.`).
+- Source and ROM agree again: CardDump had been added to the source on 2026-11-28 without a
+  new ROM, so the source built a 36-extension image still called -24 and the ROM build CI
+  failed on every push since (`cmp output/ROM.BIO rom/ROM.BIO`).
+
+**tools/card_dump.py**: rebuilds the card image from a PuTTY log of CardDump pages. Now keeps
+one plane (`--plane common|attribute`, from each page's title), strips the console colours,
+ignores rows past `--size` (said so), names the `CardDump` lines still missing, stops on a row
+captured twice with different bytes, and notes when the image repeats (a hint, not a capacity).
+
+**Emulator 1.29**: CardDump in the "Inputs and system" group (Run all: N/A without a card).
+Also in this version, added on main after 1.28 without a version change: the memory card
+manager (hex editor tab, custom 2-16 KiB SRAM images mirrored by capacity, NGH directory and
+FAT chain decoding, SNK / CIS inspection) and its regression tests.
+`emulator/make_fake_console_log.py --card none|snk|cis`.
+
+**Bench**: `bench/real_aes_session.txt` runs `CardDump 0 0` after CardInfo; both expected outputs
+regenerated (only Version and the new command differ). `bench/CARDINFO.md`: CardDump procedure
+and tool. `regress_rom.py` appends `CardInfo 0 0`, `CardDump 0 0`, `Echo $63`.
+
+**CI**: "CardInfo ROM build" renamed "ROM build" (`rom-build.yml`); both workflows run
+`emulator/test/test_card_dump.py`; actions moved to the Node 24 versions (checkout, setup-python,
+upload-artifact v7), as upstream did.
+
+**Checks**: `emulator/test/test_card_dump.py` (new, Python and C cores): the eight pages of the
+NEO-IC8 fixture byte for byte against the bus, the CIS attribute plane, bounds, card pulled out
+during a page, unstable read, card register writes, rule check (no finding, 3 cards x 4
+commands), the tool on a PuTTY-style log. Regression -24 vs -25 (C test core, all scenarios):
+only Version and CardDump differ. `test_card_info`, `test_card_manager`, `test_ext_check`,
+`test_neo_py`, `test_chip_hints`, `test_decode`: 0 failures. Not done: MAME (no BIOS dumps
+here), real console, `guiverify.py` (no Tk here; updated for 36 extensions, not rerun).
+Upstream re-read: Brico68k `8d33fcb` (only a release workflow since `1b72deb`), Brico16Bits
+`d82419f` (only the mass storage since `bf426f9`): nothing to change.
+
 ## 2026-11-28 - ROM 1.35-nic034-24 and Emulator 1.28
 
 - **CardInfo** reports 64 raw words from the common or attribute plane. It checks card
