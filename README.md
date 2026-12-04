@@ -691,6 +691,14 @@ Read from the Brico16Bits code (and Aurelien's review):
 | vasm / vlink | vasm 1.9d (Volker Barthelmann, Frank Wille), vlink 0.17a (Frank Wille), built from source with zig 0.17.0 |
 | Emulation | MAME 0.264, drivers `aes` and `neogeo` (MVS) |
 
+**Releases**: the [GitHub releases](https://github.com/nic034/brico68k-compiler-emulator-and-rom/releases)
+carry `ROM.BIO`, its SHA-256, `Brico68k_Compiler.py` and `Brico68k_Emulator.py`, with the
+`CHANGELOG.md` section of that version as notes. They are published by `.github/workflows/release.yml`:
+push a tag named like the fork version (`git tag 1.35-nic034-26 && git push origin 1.35-nic034-26`)
+or run **Actions > Release > Run workflow**. It publishes nothing unless the ROM rebuilt from
+`source/` is byte-identical to `rom/ROM.BIO`, the packaged emulator matches its sources, the card
+tests pass and the tag equals `FORK_VERSION`.
+
 **Versioning**: the fork version is `1.35-nic034-NN` (upstream base 1.35, fork build NN, +1 for
 every published ROM). The `Version` command prints it; the SHA-256 identifies a build. The header keeps the upstream base, so Brico16Bits shows "Found BricoNeo ROM
 version 1.35" (it prints two numbers, `%d.%d`, and has no room for a suffix). The string is

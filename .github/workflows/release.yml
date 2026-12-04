@@ -1,0 +1,59 @@
+name: Release
+# Publishes a GitHub release: ROM.BIO, its SHA-256, Brico68k_Compiler.py and Brico68k_Emulator.py,
+# with the CHANGELOG.md section of that version as the notes.
+#  - push a tag named like the fork version (git tag 1.35-nic034-26 && git push origin 1.35-nic034-26), or
+#  - Actions > Release > Run workflow: releases FORK_VERSION of the chosen branch and creates its tag.
+# Nothing is published unless the ROM rebuilt from source/ is byte-identical to rom/ROM.BIO, the
+# packaged emulator matches its sources, the card tests pass and the tag equals FORK_VERSION.
+on:
+  push:
+    tags: ['*-nic034-*']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: Version
+        id: v
+        run: |
+          VERSION=$(sed -n 's/^[[:space:]]*dc\.b "\([0-9.]*-nic034-[0-9]*\)".*/\1/p' source/inc/define.inc | head -n 1)
+          if [ -z "$VERSION" ]; then echo "::error::FORK_VERSION not found in source/inc/define.inc"; exit 1; fi
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$VERSION" ]; then
+            echo "::error::tag $GITHUB_REF_NAME is not FORK_VERSION $VERSION"; exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - name: Build and verify
+        run: |
+          python Brico68k_Compiler.py --cli
+          cmp output/ROM.BIO rom/ROM.BIO
+          (cd rom && sha256sum -c ROM.BIO.sha256)
+          python emulator/package_emulator.py "$RUNNER_TEMP/Brico68k_Emulator.py"
+          cmp Brico68k_Emulator.py "$RUNNER_TEMP/Brico68k_Emulator.py"
+          python emulator/test/test_card_info.py
+          python emulator/test/test_card_dump.py
+      - name: Release notes
+        run: python .github/release_notes.py "${{ steps.v.outputs.version }}" > "$RUNNER_TEMP/notes.md"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          COMPILER=$(sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' Brico68k_Compiler.py)
+          EMULATOR=$(sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' Brico68k_Emulator.py)
+          TITLE="Brico68k $VERSION, Compiler $COMPILER, Emulator $EMULATOR"
+          FILES="rom/ROM.BIO rom/ROM.BIO.sha256 Brico68k_Compiler.py Brico68k_Emulator.py"
+          if gh release view "$VERSION" > /dev/null 2>&1; then
+            gh release edit "$VERSION" --title "$TITLE" --notes-file "$RUNNER_TEMP/notes.md"
+            gh release upload "$VERSION" $FILES --clobber
+          else
+            gh release create "$VERSION" $FILES --target "$GITHUB_SHA" --title "$TITLE" --notes-file "$RUNNER_TEMP/notes.md"
+          fi

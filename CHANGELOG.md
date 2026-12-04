@@ -36,7 +36,9 @@ and tool. `regress_rom.py` appends `CardInfo 0 0`, `CardDump 0 0`, `Echo $63`.
 
 **CI**: "CardInfo ROM build" renamed "ROM build" (`rom-build.yml`); both workflows run
 `emulator/test/test_card_dump.py`; actions moved to the Node 24 versions (checkout, setup-python,
-upload-artifact v7), as upstream did.
+upload-artifact v7), as upstream did. New `release.yml`: a tag named like the fork version
+(or Actions > Release > Run workflow) rebuilds and checks the ROM, then publishes the GitHub
+release (ROM.BIO, SHA-256, Compiler, Emulator; notes from this file, `.github/release_notes.py`).
 
 **Checks**: `emulator/test/test_card_dump.py` (new, Python and C cores): the eight pages of the
 NEO-IC8 fixture byte for byte against the bus, the CIS attribute plane, bounds, card pulled out
