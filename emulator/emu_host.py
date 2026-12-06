@@ -239,6 +239,7 @@ class Host:
         self.exts = parse_extensions(rom)
         self.by_name = {n.lower(): (n, a, t, d) for n, a, t, d in self.exts}
         self.pending = None
+        self.started_at = 0
         self.last_values = []           # output words of the last finished command
 
     def find(self, name):
@@ -256,6 +257,7 @@ class Host:
         if self.core.lib.neo_host_send(ext[1], params[0], params[1], params[2]) != 0:
             return "Busy: the previous command is still running"
         self.pending = ext
+        self.started_at = self.core.lib.neo_cycles()
         return None
 
     def poll(self):
@@ -263,12 +265,16 @@ class Host:
         st = self.core.lib.neo_host_state()
         if st in (H_SENT, H_WAIT) or self.pending is None:
             return None
+        _, _, typ, _ = self.pending
+        self.pending = None
+        if st == H_IDLE:
+            self.last_values = []
+            secs = max(0, self.core.lib.neo_cycles() - self.started_at) / CPU_HZ
+            return "reset", "[Console reset before end of transmission]\n", secs
         n = self.core.lib.neo_host_values(self.core._vals, 2048)
         values = list(self.core._vals[:n])
         secs = self.core.lib.neo_host_cycles() / CPU_HZ
         self.core.lib.neo_host_ack()
-        name, _, typ, _ = self.pending
-        self.pending = None
         self.last_values = values
         if st == H_TIMEOUT:
             return "timeout", "[Timeout]\n", 3.0
@@ -777,12 +783,16 @@ def load_cartridge(path, softlist=None):
     ss = sorted((n for n in files if _chip_of(n) == "S"), key=num)
     cs = sorted((n for n in files if _chip_of(n) == "C"), key=num)
     spr = bytearray()
-    for i in range(0, len(cs) - 1, 2):
-        a, b = files[cs[i]], files[cs[i + 1]]
-        m = min(len(a), len(b))
-        pair = bytearray(2 * m)
-        pair[0::2], pair[1::2] = a[:m], b[:m]
-        spr += pair
+    c_pairs = [(files[a], files[b]) for a, b in zip(cs[::2], cs[1::2])]
+    if len(cs) % 2 or [num(n) for n in cs] != list(range(1, len(cs) + 1)) \
+            or any(len(a) != len(b) for a, b in c_pairs):
+        notes.append("C ROM layout incomplete or ambiguous: sprite preview disabled. "
+                     "Use a complete set or the official MAME list.")
+    else:
+        for a, b in c_pairs:
+            pair = bytearray(len(a) + len(b))
+            pair[0::2], pair[1::2] = a, b
+            spr += pair
     tiles = RomTiles(files[ss[0]] if ss else None, bytes(spr) if spr else None)
     notes.append(tiles.note())
     return CartImage("game", _p_window(maincpu), Path(path).stem, chips, notes, tiles)

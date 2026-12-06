@@ -65,7 +65,7 @@ import time
 from pathlib import Path
 
 APP_NAME = "Brico68k Emulator"
-APP_VERSION = "1.29"
+APP_VERSION = "1.30"
 TOOL_DIR = Path(__file__).resolve().parent
 WORK_DIR = TOOL_DIR / "brico68k_emulator"
 CONFIG_PATH = WORK_DIR / "config.json"
@@ -2284,6 +2284,9 @@ def _make_neo():
         frame_lines[:] = [0] * VIS_LINES
         z80ram[:] = bytes(0x800)
         z80_load_program()
+        if h_clear_pending:
+            bios[0x90:0xA0] = bytes(16)
+            fw_sync(0x90, 0xA0)
         h_state = H_IDLE; h_count = 0; h_overflow = 0; h_armed = 0; h_clear_pending = 0
         upd_fast()
         now_base = 0; last_line = 0; frames = 0; wdog_resets = 0
@@ -2294,13 +2297,16 @@ def _make_neo():
         wdog_kick = 0
 
     def neo_reset():
-        nonlocal h_state, h_clear_pending, wdog_kick
+        nonlocal h_state, h_armed, h_clear_pending, wdog_kick
         reset_peripherals()
-        h_state = H_IDLE
+        if h_state in (H_SENT, H_WAIT):
+            h_state = H_IDLE
         if h_clear_pending:
             bios[0x90:0xA0] = bytes(16)
             fw_sync(0x90, 0xA0)
             h_clear_pending = 0
+        h_armed = 0
+        upd_fast()
         cpu.pulse_reset()
         update_irq()
         wdog_kick = now()
@@ -2776,6 +2782,7 @@ class Host:
         self.exts = parse_extensions(rom)
         self.by_name = {n.lower(): (n, a, t, d) for n, a, t, d in self.exts}
         self.pending = None
+        self.started_at = 0
         self.last_values = []           # output words of the last finished command
 
     def find(self, name):
@@ -2793,6 +2800,7 @@ class Host:
         if self.core.lib.neo_host_send(ext[1], params[0], params[1], params[2]) != 0:
             return "Busy: the previous command is still running"
         self.pending = ext
+        self.started_at = self.core.lib.neo_cycles()
         return None
 
     def poll(self):
@@ -2800,12 +2808,16 @@ class Host:
         st = self.core.lib.neo_host_state()
         if st in (H_SENT, H_WAIT) or self.pending is None:
             return None
+        _, _, typ, _ = self.pending
+        self.pending = None
+        if st == H_IDLE:
+            self.last_values = []
+            secs = max(0, self.core.lib.neo_cycles() - self.started_at) / CPU_HZ
+            return "reset", "[Console reset before end of transmission]\n", secs
         n = self.core.lib.neo_host_values(self.core._vals, 2048)
         values = list(self.core._vals[:n])
         secs = self.core.lib.neo_host_cycles() / CPU_HZ
         self.core.lib.neo_host_ack()
-        name, _, typ, _ = self.pending
-        self.pending = None
         self.last_values = values
         if st == H_TIMEOUT:
             return "timeout", "[Timeout]\n", 3.0
@@ -3314,12 +3326,16 @@ def load_cartridge(path, softlist=None):
     ss = sorted((n for n in files if _chip_of(n) == "S"), key=num)
     cs = sorted((n for n in files if _chip_of(n) == "C"), key=num)
     spr = bytearray()
-    for i in range(0, len(cs) - 1, 2):
-        a, b = files[cs[i]], files[cs[i + 1]]
-        m = min(len(a), len(b))
-        pair = bytearray(2 * m)
-        pair[0::2], pair[1::2] = a[:m], b[:m]
-        spr += pair
+    c_pairs = [(files[a], files[b]) for a, b in zip(cs[::2], cs[1::2])]
+    if len(cs) % 2 or [num(n) for n in cs] != list(range(1, len(cs) + 1)) \
+            or any(len(a) != len(b) for a, b in c_pairs):
+        notes.append("C ROM layout incomplete or ambiguous: sprite preview disabled. "
+                     "Use a complete set or the official MAME list.")
+    else:
+        for a, b in c_pairs:
+            pair = bytearray(len(a) + len(b))
+            pair[0::2], pair[1::2] = a, b
+            spr += pair
     tiles = RomTiles(files[ss[0]] if ss else None, bytes(spr) if spr else None)
     notes.append(tiles.note())
     return CartImage("game", _p_window(maincpu), Path(path).stem, chips, notes, tiles)
@@ -4461,7 +4477,7 @@ def classify(name, status, text):
     """(status, one-line verdict) from a test output, as a technician would read it."""
     if status == "timeout":
         return "FAIL", "Timeout: no end-of-transmission within 3 s (the 68000 is stuck or busy)."
-    if status == "error":
+    if status in ("error", "reset"):
         return "FAIL", text.strip().splitlines()[0] if text.strip() else "Error"
     lines = [l.strip() for l in text.splitlines()]
     verdicts = [l for l in lines if l.startswith("=>")]
@@ -4495,7 +4511,7 @@ def classify(name, status, text):
     return "INFO", "Report only, no automatic verdict: read the output."
 
 
-def run_all_plan(names, watchdog):
+def run_all_plan(names, watchdog, cart_kind="none"):
     """Steps for Run all: ('cmd', line) / ('wait', seconds) / ('skip', name, status, why)."""
     plan, lasts = [], []
     order = [n for n in TESTS if n not in TOOLS]
@@ -4506,6 +4522,10 @@ def run_all_plan(names, watchdog):
         s = TESTS.get(n) or _t("Other")
         if s["last"]:
             lasts.append(("cmd", n))
+        elif n == "CartTest" and cart_kind == "diag":
+            plan.append(("skip", n, "NA", "CartTest needs a game cartridge. Use CartDiag for this PROG board."))
+        elif n == "CartDiag" and cart_kind != "diag":
+            plan.append(("skip", n, "NA", "CartDiag writes to SRAM and needs the diagnostic PROG board."))
         elif s["resets"] and not watchdog:
             plan.append(("skip", n, "NA", "Watchdog switched off in Settings (as in MAME's aes driver): "
                                           "enable it in Settings to run this test."))
@@ -4521,18 +4541,22 @@ def run_all_plan(names, watchdog):
 def test_plan(host, lines, watchdog):
     """--test steps: ('cmd', line, resets) / ('wait', s) / ('skip', name, status, why)."""
     if not lines:
-        plan = run_all_plan([n for n, *_ in host.exts], watchdog)
-    else:
-        plan = []
-        for line in lines:
-            s = TESTS.get(line.split()[0]) or _t("Other")
-            plan.append(("cmd", line))
-            if s["wait"]:
-                plan.append(("wait", s["wait"]))
-            if s["twice"]:
-                plan += [("wait", s["twice"]), ("cmd", line)]
-    return [(st[0], st[1], (TESTS.get(st[1].split()[0]) or _t("Other"))["resets"]) if st[0] == "cmd" else st
-            for st in plan]
+        cart = host.core.cart
+        plan = run_all_plan([n for n, *_ in host.exts], watchdog, cart.kind if cart else "none")
+        return [("cmd", step[1], TESTS.get(step[1], {}).get("resets", False)) if step[0] == "cmd" else step
+                for step in plan]
+    plan = []
+    for line in lines:
+        parts = line.split()
+        ext = host.find(parts[0]) if parts else None
+        settings = TESTS.get(ext[0]) if ext else None
+        command = ("cmd", line, bool(settings and settings["resets"]))
+        plan.append(command)
+        if settings and settings["wait"]:
+            plan.append(("wait", settings["wait"]))
+        if settings and settings["twice"]:
+            plan += [("wait", settings["twice"]), command]
+    return plan
 
 
 def test_cli(host, lines, watchdog, as_json=False):
@@ -4551,7 +4575,7 @@ def test_cli(host, lines, watchdog, as_json=False):
             rows.append(dict(line=step[1], status=step[2], verdict=step[3], ms=0, rules=[], output=""))
         else:
             line, resets = step[1], step[2]
-            name = line.split()[0]
+            name = (line.split() or [""])[0]
             st, text, secs, rules = check_command(host, line, resets)
             status, verdict = classify(host.find(name)[0] if host.find(name) else name, st, text)
             if any(lv == "FAIL" for lv, _ in rules):
@@ -5386,7 +5410,8 @@ def main_gui(rom_arg=None):
             return
         names = [n for n, *_ in st["host"].exts]
         st["results"].clear(); fill_tree(); update_summary()
-        st["plan"] = run_all_plan(names, wd_var.get()); st["plan_total"] = len(st["plan"]); st["plan_label"] = "Run all"
+        st["plan"] = run_all_plan(names, wd_var.get(), st["cart"].kind)
+        st["plan_total"] = len(st["plan"]); st["plan_label"] = "Run all"
         out("--- Run all tests ---\n", "info")
         nb.select(rep)
         next_step()
@@ -5975,7 +6000,7 @@ def main_gui(rom_arg=None):
                 r = host.poll() if host and host.pending else None
                 if r:
                     stt, text, secs = r
-                    out(text, "err" if stt == "timeout" else None)
+                    out(text, "err" if stt in ("timeout", "reset") else None)
                     out(f"   ({secs * 1000:.0f} ms)\n", "info")
                     record(st["busy_name"], st["busy_line"], stt, text, secs)
                     st["busy_t0"] = None

@@ -131,7 +131,7 @@ class Bench:
             vals = h.last_values
             self.stats["commands"] += 1
             name = line.split()[0].lower()
-            if st == "timeout" or st == "exception" or (faults and any(f[0] == 0 for f in faults)
+            if st in ("timeout", "exception", "reset") or (faults and any(f[0] == 0 for f in faults)
                                                         and name in self.stack_users):
                 if self.expected_hang(line, faults) or (st == "exception" and faults):
                     self.stats["timeout_expected"] += 1
@@ -139,8 +139,10 @@ class Bench:
                 if st == "exception":
                     self.stats["exception"] += 1
                     self.fail.append((label, faults, done[:], f"exception: {text.strip()[:200]}"))
-                else:
+                elif st == "timeout":
                     self.fail.append((label, faults, done[:], "timeout (no EOT in 3 s)"))
+                else:
+                    self.fail.append((label, faults, done[:], text.strip()))
                 return
             self.stats["eot"] += 1
             if name == "testwatchdog" or any(f[0] == 5 for f in faults):

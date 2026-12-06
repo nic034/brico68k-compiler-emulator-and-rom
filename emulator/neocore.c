@@ -647,6 +647,7 @@ EXPORT void neo_power_on(void)
 	memset(frame_lines, 0, sizeof frame_lines);
 	memset(z80ram, 0, sizeof z80ram);
 	z80_load_program();
+	if (h_clear_pending) memset(&bios[0x90], 0, 16);
 	h_state = H_IDLE; h_count = 0; h_overflow = 0; h_armed = 0; h_clear_pending = 0;
 	m68k_init();
 	m68k_set_cpu_type(M68K_CPU_TYPE_68000);
@@ -662,8 +663,9 @@ EXPORT void neo_power_on(void)
 EXPORT void neo_reset(void)                  /* console reset button: RAM kept */
 {
 	reset_peripherals();
-	h_state = H_IDLE;
+	if (h_state == H_SENT || h_state == H_WAIT) h_state = H_IDLE;
 	if (h_clear_pending) { memset(&bios[0x90], 0, 16); h_clear_pending = 0; }
+	h_armed = 0;
 	m68k_pulse_reset();
 	update_irq();
 	wdog_kick = now();

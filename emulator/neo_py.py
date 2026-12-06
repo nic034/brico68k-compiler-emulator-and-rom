@@ -747,6 +747,9 @@ def _make_neo():
         frame_lines[:] = [0] * VIS_LINES
         z80ram[:] = bytes(0x800)
         z80_load_program()
+        if h_clear_pending:
+            bios[0x90:0xA0] = bytes(16)
+            fw_sync(0x90, 0xA0)
         h_state = H_IDLE; h_count = 0; h_overflow = 0; h_armed = 0; h_clear_pending = 0
         upd_fast()
         now_base = 0; last_line = 0; frames = 0; wdog_resets = 0
@@ -757,13 +760,16 @@ def _make_neo():
         wdog_kick = 0
 
     def neo_reset():
-        nonlocal h_state, h_clear_pending, wdog_kick
+        nonlocal h_state, h_armed, h_clear_pending, wdog_kick
         reset_peripherals()
-        h_state = H_IDLE
+        if h_state in (H_SENT, H_WAIT):
+            h_state = H_IDLE
         if h_clear_pending:
             bios[0x90:0xA0] = bytes(16)
             fw_sync(0x90, 0xA0)
             h_clear_pending = 0
+        h_armed = 0
+        upd_fast()
         cpu.pulse_reset()
         update_irq()
         wdog_kick = now()

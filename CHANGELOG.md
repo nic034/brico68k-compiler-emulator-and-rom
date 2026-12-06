@@ -4,6 +4,23 @@ Newest first. Release notes used to be kept on Google Drive; they now live here 
 Upstream references stay the same unless stated: Aurelien34/Brico68k `52c1c92`,
 Aurelien34/Brico16Bits `5859d6b`.
 
+## 2026-12-06 - ROM 1.35-nic034-26 and Emulator 1.30
+
+- **TestBus** processes two bytes per CRC loop branch. Emulated time fell from 919 to 864 ms.
+  The byte accesses and 1 KiB watchdog cadence are preserved. The 128 KiB ROM has 36 extensions
+  and 87,362 bytes free.
+- **Emulator** clears pending command data on power cycles and reports a reset before EOT
+  as an interruption in both cores. A watchdog reset after EOT preserves the completed result.
+- **Run all / Check rules** select the cartridge test for the mounted cartridge.
+  Lowercase command names use the same test plan as the names in the ROM table,
+  including the two-pass watchdog test.
+- **Cartridge preview** reports incomplete or ambiguous C ROM pairs when loading by filename.
+- **Regression bench** restores default inputs between scenarios, disables the Z80 program
+  in the corresponding scenario and checks both runs contain the same command lists.
+- **Checks** cover all 36 extensions, 570 before/after scenarios and 2,313 commands with
+  extreme or random arguments. In the deterministic ROM comparisons, only the version
+  and one timing-derived StressRam seed differed.
+
 ## 2026-12-04 - ROM 1.35-nic034-25 (CardDump) and Emulator 1.29
 
 **ROM 1.35-nic034-25** (SHA-256 `17f19584d6bdab9ce0ee691070d20b9228705482cda65b39767fc2c05b35f5f5`, 36 extensions, 87,382 bytes free)

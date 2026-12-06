@@ -30,7 +30,7 @@
 ;  - The command (protocol works): CRC-32 of each quarter. A wrong one is a
 ;    marginal line A1-A16 / D0-D15, NEO-E0, or a patched image (SetRomW):
 ;    the line cannot be named. Then the probes (A15 / A16).
-; One pass, about 0.9 s; `*TestBus` repeats it. No WRAM, no stack.
+; One pass, about 0.86 s; `*TestBus` repeats it. No WRAM, no stack.
 ; ------------------------------------------------------------------------
 BUS_LINE_MASK  equ $FF80
 BUS_FIRST_LINE equ $110			; first visible line (as TestDAC)
@@ -209,19 +209,7 @@ quarterCrc_JsrA6:
 	not.l d0
 	jmp (a3)
 
-; crcBytes: d0 = CRC over d3 bytes at a0 (a0 advances, d3 > 0), a1 = table.
-; Blocks of 1 KB walked by dbra, the watchdog kicked between them (84 cycles
-; a byte: the whole image in about 0.9 s). Destroys d1-d3.
-crcBytes_JsrA6:
-.block:
-	move.l #1024,d2
-	cmp.l d2,d3
-	bhs.s .full
-	move.l d3,d2
-.full:
-	sub.l d2,d3
-	subq.w #1,d2
-.byte:
+	macro CrcByte
 	moveq #0,d1
 	move.b (a0)+,d1
 	eor.b d0,d1
@@ -230,7 +218,26 @@ crcBytes_JsrA6:
 	lsr.l #8,d0
 	move.l (a1,d1.w),d1
 	eor.l d1,d0
-	dbra d2,.byte
+	endm
+
+; crcBytes: CRC in d0 over an even number of bytes (d3 > 0) at a0,
+; a1 = table. All segment boundaries are word aligned. Process two
+; bytes per branch, keeping each byte read and the 1 KiB watchdog cadence.
+; Advances a0 and destroys d1-d3.
+crcBytes_JsrA6:
+.block:
+	move.l #1024,d2
+	cmp.l d2,d3
+	bhs.s .full
+	move.l d3,d2
+.full:
+	sub.l d2,d3
+	lsr.w #1,d2
+	subq.w #1,d2
+.pair:
+	CrcByte
+	CrcByte
+	dbra d2,.pair
 	WatchDog
 	tst.l d3
 	bne.s .block

@@ -8,7 +8,7 @@ CART:   Tiles for the screen: generated here (S: a 5 x 7 font at the ASCII codes
 0x1234
 [eot, 0 ms emulated]
 > Version
-Brico68k 1.35-nic034-25 - Nic034 fork (Nicolas), not an Aurelien34 release
+Brico68k 1.35-nic034-26 - Nic034 fork (Nicolas), not an Aurelien34 release
 Based on Aurelien34/Brico68k 1.35 (1b72deb): the BricoNeo shows 1.35
 Source: github.com/nic034/brico68k-compiler-emulator-and-rom
 
@@ -45,7 +45,7 @@ Quarter 2  OK
 Quarter 3  OK
 => Test success: the BIOS socket path works (A1-A16, D0-D15)
 
-[eot, 919 ms emulated]
+[eot, 864 ms emulated]
 ; TestBus: CRC32 of each 32 KB of the BIOS image, about 1 s
 > TestWRAM
 Work RAM (WRAM) test
@@ -115,7 +115,7 @@ Video timing test (LSPC line counter, $3C0006)
 > Auto-animation counter: 8/8 frame steps OK
 => Test success
 
-[eot, 1261 ms emulated]
+[eot, 1311 ms emulated]
 > TestZ80
 Z80 handshake test (ACTIVE: stops any sound)
 Needs a standard SM1/M1 sound driver.
@@ -327,14 +327,14 @@ Live: *TestPad here (redraws), and the screen: 16 bands, P1 then P2
 > Delay 3000
 ; WRAM, palette RAM and VRAM, ~1 s a pass (*StressRam on the console: until stopped)
 > StressRam
-StressRam pass, seed $6CB1
+StressRam pass, seed $6C31
 WRAM     $100000-$10FFFF  OK
 Palette  bank 1           OK
 Palette  bank 0           OK
 VRAM     $0000-$87FF (-$86xx) OK
 => Test success
 
-[eot, 1089 ms emulated]
+[eot, 1090 ms emulated]
 > TestDAC
 RGB DAC test pattern, top to bottom:
   R4 R3 R2 R1 R0 | G4 G3 G2 G1 G0 | B4 B3 B2 B1 B0 | white

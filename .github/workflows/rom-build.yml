@@ -21,6 +21,7 @@ jobs:
           (cd rom && sha256sum -c ROM.BIO.sha256)
           python emulator/package_emulator.py "$RUNNER_TEMP/Brico68k_Emulator.py"
           cmp Brico68k_Emulator.py "$RUNNER_TEMP/Brico68k_Emulator.py"
+          python emulator/test/test_emulator.py
           python emulator/test/test_card_info.py
           python emulator/test/test_card_dump.py
       - uses: actions/upload-artifact@v7

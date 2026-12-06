@@ -106,19 +106,24 @@ def run_cmd(c, h, line):
 
 
 CORE = os.environ.get("CORE")       # test-only core with settable inputs (core/libneocore_test.so), or "python"
+AES_INPUTS = (0xFF, 0x00, 0xFF, 0x00, 0x7F, 0xFF00, 0)
 
 
 def scenario(args):
     name, rom_path, cart, wd, faults, cmds = args[:6]
+    inputs = args[6] if len(args) > 6 else AES_INPUTS
+    z80 = args[7] if len(args) > 7 else 1
     rom = open(rom_path, "rb").read()
     c = E.Core(None if CORE == "python" else (CORE or E.core_path()))
-    if len(args) > 6:
-        c.lib.neo_test_inputs(*args[6])
+    if hasattr(c.lib, "neo_test_inputs"):
+        c.lib.neo_test_inputs(*inputs)
+    elif inputs != AES_INPUTS:
+        raise ValueError("Input scenarios require the Python core or the C test core")
     c.load(rom)
     c.load_cart(E.make_cart(cart))
     c.lib.neo_fault_clear()        # the core keeps its faults across power cycles; workers are reused
     c.power_on()
-    c.lib.neo_set_options(1, wd)
+    c.lib.neo_set_options(z80, wd)
     E.apply_faults(c, [E.parse_fault(f) for f in faults])
     for _ in range(60):
         c.lib.neo_run_frame()
@@ -135,7 +140,8 @@ def scenarios(rom):
         sc.append((f"healthy/{cart}", rom, cart, 1, [], HEALTHY + (["CartDiag", "TestWRAM", "CartDiag"] if cart == "diag" else [])
                    + DECODE))
     sc.append(("healthy/none/nowd", rom, "none", 0, [], ["TestWatchdog", "Echo 1", "TestWatchdog", "TestChip"]))
-    sc.append(("healthy/test/z80none", rom, "test", 1, [], ["TestZ80", "TestChip", "TestAudio", "Echo 2"]))
+    sc.append(("healthy/test/z80none", rom, "test", 1, [], ["TestZ80", "TestChip", "TestAudio", "Echo 2"],
+               AES_INPUTS, 0))
     tests = {"wram": ["TestWRAM", "TestChip", "TestAudio", "Echo 3", "TestWatchdog", "TestWatchdog"] + DECODE,
              "pal": ["TestPRAM", "TestChip", "TestDAC", "Echo 3"] + DECODE,
              "lspc": ["TestLSPC", "TestChip", "Echo 3"] + DECODE,
@@ -181,13 +187,18 @@ def compare(a, b):
     diffs = 0
     chaos = defaultdict(int)
     times = defaultdict(lambda: [0.0, 0.0, 0])
+    for sc in b.keys() - a.keys():
+        print("EXTRA scenario", sc)
+        diffs += 1
     for sc in a:
-        if "cart:float" in sc:          # random by design (unstable line): status only
-            if [r["status"] for r in a[sc]] != [r["status"] for r in b.get(sc, [])]:
-                print("DIFF status", sc); diffs += 1
-            continue
         if sc not in b:
             print("MISSING scenario", sc); diffs += 1; continue
+        if [r["cmd"] for r in a[sc]] != [r["cmd"] for r in b[sc]]:
+            print("DIFF command list", sc); diffs += 1; continue
+        if "cart:float" in sc:          # random by design (unstable line): status only
+            if [r["status"] for r in a[sc]] != [r["status"] for r in b[sc]]:
+                print("DIFF status", sc); diffs += 1
+            continue
         wild = False
         for ra, rb in zip(a[sc], b[sc]):
             name = ra["cmd"].split()[0]
