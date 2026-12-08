@@ -13,6 +13,7 @@ Brico16Bits code expects (see "How the ROM must talk to the BricoNeo" below).
 |---|---|
 | `Brico68k_Compiler.py` | Brico68k Compiler 1.7 (Python 3.8+, standard library only, Tk window) |
 | `Brico68k_Emulator.py` | Brico68k Emulator 1.30 (pure Python, no DLL): emulated AES with test cartridges, diagnostic PROG board and read-only memory card profiles |
+| [`BricoNeo_Atelier.py`](BricoNeo_Atelier.py) | Pixel-art desktop interface for BricoNeo serial diagnostics, ROM uploads and flash banks |
 | `rom/ROM.BIO` | Ready-to-use ROM, 128 KB, loaded whole by the BricoNeo: the code, each 32 KB quarter padded with its own byte, and the TestBus CRC table filled by Brico68k Compiler (SHA-256 in `rom/ROM.BIO.sha256`) |
 | `brico16bits/` | Optional Brico16Bits patch (EXCPT: 68000 exception reports). Syntax-checked only, not built for the Pico, not run |
 | `source/` | Firmware source used to build that ROM (vasm Motorola syntax) |
@@ -53,6 +54,28 @@ python Brico68k_Compiler.py --cli --source github:main   # upstream development 
 
 The GitHub sources are Aurelien's original code, **without** the fixes and tests of this
 repository.
+
+## BricoNeo Atelier
+
+BricoNeo Atelier controls a BricoNeo board over USB serial. The French-language GUI reads the
+extensions advertised by the active ROM, runs individual tests or a quick AES/MVS check, and
+exports the serial log. It requires Python 3.9 or newer with Tkinter and pySerial for hardware access.
+
+On Windows, run these commands from the directory containing the script.
+
+```powershell
+py -m pip install pyserial
+py BricoNeo_Atelier.py
+```
+
+1. Select the BricoNeo console COM port and click **Connecter**.
+2. In **ROM et banques**, fetch this repository's `rom/ROM.BIO` or open a local image. Atelier verifies
+   the GitHub download against `ROM.BIO.sha256` from the same commit.
+3. Click **Charger la ROM en RAM**. Atelier uses the BricoNeo Data COM port when it can identify it,
+   or the console's `SendROMPart` command. Use **Écrire en flash** to save the active image to one of
+   the four flash banks. The BricoNeo loads bank 0 at startup.
+
+Click **Démo** or pass `--demo` to try the interface with simulated responses.
 
 ## Brico68k Emulator
 
