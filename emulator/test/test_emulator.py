@@ -100,12 +100,13 @@ def test_trace_v2():
 
 def test_fork_labels():
     exts = emu.parse_extensions(ROM)
-    upstream = {name for name, _, _, desc in exts if not desc.startswith("Nic034 - ")}
-    assert len(exts) == 36 and upstream == {"Echo", "Color", "TestFM", "TestSsg"}
+    upstream = {name for name, _, _, desc in exts if desc.startswith("BZ - ")}
+    assert upstream == {"Echo", "Color", "TestFM", "TestSsg"}
+    assert len(exts) == 36 and sum(desc.startswith("NI - ") for _, _, _, desc in exts) == 32
     help_output = emu.help_text(emu.Host(emu.Core(), ROM))
-    assert "TestVectors => Nic034 - Vector table switch, system ROM / cartridge (REG_SWPBIOS / REG_SWPROM). No WRAM." in help_output
-    assert "Nic034 - " not in next(line for line in help_output.splitlines() if "Echo =>" in line)
-    print("Extension list: 32 fork labels, four inherited commands unlabelled")
+    assert "TestVectors => NI - Vector table switch, system ROM / cartridge (REG_SWPBIOS / REG_SWPROM). No WRAM." in help_output
+    assert "Echo => BZ - Returns P1. No WRAM." in help_output
+    print("Extension list: 32 NI labels and four BZ labels")
 
 
 def test_plans():

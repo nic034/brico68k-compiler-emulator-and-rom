@@ -4,6 +4,12 @@ Newest first. Release notes used to be kept on Google Drive; they now live here 
 Upstream references stay the same unless stated: Aurelien34/Brico68k `52c1c92`,
 Aurelien34/Brico16Bits `5859d6b`.
 
+## 2026-12-11 - ROM 1.36-nic034-29
+
+- The extension descriptions use `NI -` for additions and reworks from Nic034 and `BZ -` for
+  the four diagnostics carried over from Bouz. BricoNeo Atelier 1.2 keeps either mark in its
+  translated descriptions. All 36 command names are unchanged.
+
 ## 2026-12-11 - ROM 1.36-nic034-28 and Emulator 1.31
 
 - Added `Nic034 -` to descriptions of extensions introduced or reworked in the fork.

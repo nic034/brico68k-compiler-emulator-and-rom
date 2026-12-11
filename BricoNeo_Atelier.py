@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 
 
-APP_VERSION = "1.1"
+APP_VERSION = "1.2"
 GITHUB_REPO = "nic034/brico68k-compiler-emulator-and-rom"
 ROM_BYTES = 128 * 1024
 ROM_MAGIC = b"BricoNeo"
@@ -492,8 +492,9 @@ def test_details(command):
     if details is None:
         return "Autres", command.name, command.description, ""
     group, title, description, default = details
-    if command.description.startswith("Nic034 - "):
-        description = "Nic034 - " + description
+    author, separator, _ = command.description.partition(" - ")
+    if separator and author in {"NI", "BZ", "Nic034"}:
+        description = author + separator + description
     return group, title, description, default
 
 
