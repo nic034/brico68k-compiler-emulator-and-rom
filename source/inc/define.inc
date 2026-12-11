@@ -105,7 +105,7 @@ MEMCARD_BASE equ $800000
 	; shows "Found BricoNeo ROM version 1.36". Brico68k Compiler checks that the
 	; header equals the base of this string.
 	macro FORK_VERSION
-		dc.b "1.36-nic034-27"
+		dc.b "1.36-nic034-28"
 	endm
 
 	macro BRICONEO_VERSION

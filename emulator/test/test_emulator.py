@@ -51,97 +51,61 @@ def test_trace_v2():
     probe = struct.unpack_from(">I", ROM, table + 24)[0]
     assert 0x100 <= probe <= 0x7EFC and probe % 4 == 0
 
-    core = emu.Core(None)
-    host = emu.Host(core, ROM)
-    image = bytearray(ROM)
-    frames, words = [], []
-    remaining = 0
-
-    def watch(offset, _cycle):
-        nonlocal remaining
-        if remaining:
-            remaining -= 1
-            if not remaining:
-                words.append((offset >> 1) & 0xFFFF)
-        elif offset == 0x1FF02:
-            remaining = 2
-        elif offset == 0x1FF00:
-            frames.append(words.copy())
-            words.clear()
-
-    def mailbox(command, ctr, arg0=0, arg1=0):
-        struct.pack_into(">IIH", image, 0x1FFF0, arg0, arg1, 0)
-        struct.pack_into(">HH", image, 0x1FFFC, command, ctr)
-        core.load(image)
-
-    def frame():
-        core.lib.neo_run(60_000)
-        assert len(frames) == 1, frames
-        return frames.pop()
-
-    def stopped(ctr):
-        reply = frame()
-        assert len(reply) == 5 and reply[0] == 0xDB02 and reply[4] == ctr, reply
-        assert reply[1] & 0x8000
-        return (reply[2] << 16) | reply[3]
-
-    def healthy():
-        assert host.run_blocking("Echo $1234")[:2] == ("eot", "0x1234\n")
-
-    core.load(ROM)
-    core.power_on()
-    core.lib.neo_run_frame()
-    healthy()
-
-    # The stock Pico writes Continue/CTR=0 before forcing the reset.
-    core.lib.neo_watch(watch)
-    mailbox(1, 0)
-    core.lib.neo_reset()
-    first_pc = stopped(0)
+    debug = emu.TraceDebugger(ROM)
+    host = emu.Host(debug.core, ROM)
+    sr, first_pc = debug.stop
+    assert sr & 0x8000
     ssp = int.from_bytes(ROM[:4], "big")
-    mailbox(2, 1)  # GET_REGS
-    regs = frame()
-    assert len(regs) == 37 and (regs[30] << 16) | regs[31] == ssp
-    assert (regs[35] << 16) | regs[36] == first_pc
+    registers = debug.registers()
+    assert registers["SSP"] == ssp and registers["PC"] == first_pc
 
     address = 0x100100
-    mailbox(5, 2, address, 0x8000ABCD)  # WRITE_MEM word
-    assert frame() == []
-    mailbox(5, 3, address + 1, 0xEF)  # WRITE_MEM byte
-    assert frame() == []
-    mailbox(3, 4, address, 1)  # READ_MEM
-    assert frame() == [0xABEF]
-    mailbox(3, 5, address, 256)
-    assert frame() == [0xABEF] + [0] * 255
-    mailbox(3, 6, address + 1, 1)
-    assert frame() == []
-    mailbox(3, 7, address, 257)
-    assert frame() == []
+    debug.write(address, 0xABCD, True)
+    debug.write(address + 1, 0xEF, False)
+    assert debug.read(address, 1) == [0xABEF]
+    assert debug.read(address, 256) == [0xABEF] + [0] * 255
+    # The ROM rejects malformed requests even when the host-side checks are bypassed.
+    assert debug._exchange(debug.READ_MEM, 0, address + 1, 1) == []
+    assert debug._exchange(debug.READ_MEM, 0, address, 257) == []
+    for invalid in (lambda: debug.read(0xC3FF00, 1), lambda: debug.read(0x300000, 1),
+                    lambda: debug.write(ssp - 2, 0, True)):
+        try:
+            invalid()
+        except ValueError:
+            continue
+        raise AssertionError("Accepted an invalid debugger memory access")
 
-    mailbox(0, 8)  # STEP into the watchdog/command polling loop
-    step_pc = stopped(8)
+    debug.step()
+    _, step_pc = debug.poll()
     assert step_pc != first_pc
     target = step_pc + 12  # The 6-byte watchdog write and 6-byte command read.
-    mailbox(4, 9, target, ssp)  # RUN_UNTIL must pass the intermediate trace.
-    assert stopped(9) == target
-    mailbox(4, 10, target, ssp + 4)  # The same target is filtered by the minimum SSP.
-    core.lib.neo_run(60_000)
-    assert not frames
-    struct.pack_into(">H", image, 0x1FFF8, 1)  # BREAK keeps the request counter.
-    core.load(image)
-    stopped(10)
+    debug.run_until(target, ssp)
+    assert debug.poll()[1] == target
+    debug.run_until(target, ssp + 4)
+    assert debug.poll() is None
+    debug.request_break()
+    assert debug.poll() is not None
 
-    mailbox(1, 11)  # CONTINUE clears T.
-    core.lib.neo_run(60_000)
-    assert not frames
-    core.lib.neo_watch(None)
-    healthy()
+    debug.resume()
+    assert debug.poll() is None
+    debug.core.lib.neo_watch(None)
+    assert host.run_blocking("Echo $1234")[:2] == ("eot", "0x1234\n")
     status, output, _ = host.run_blocking("TestBus")
     assert status == "eot" and "=> Test success" in output, output
-    core.lib.neo_reset()  # A later normal reset does not arm the debugger again.
-    core.lib.neo_run_frame()
-    healthy()
+    debug.core.lib.neo_reset()
+    debug.core.lib.neo_run_frame()
+    assert host.run_blocking("Echo $5678")[:2] == ("eot", "0x5678\n")
     print("TRACE v2: boot, all six commands, break, probe and normal reset verified")
+
+
+def test_fork_labels():
+    exts = emu.parse_extensions(ROM)
+    upstream = {name for name, _, _, desc in exts if not desc.startswith("Nic034 - ")}
+    assert len(exts) == 36 and upstream == {"Echo", "Color", "TestFM", "TestSsg"}
+    help_output = emu.help_text(emu.Host(emu.Core(), ROM))
+    assert "TestVectors => Nic034 - Vector table switch, system ROM / cartridge (REG_SWPBIOS / REG_SWPROM). No WRAM." in help_output
+    assert "Nic034 - " not in next(line for line in help_output.splitlines() if "Echo =>" in line)
+    print("Extension list: 32 fork labels, four inherited commands unlabelled")
 
 
 def test_plans():
@@ -181,5 +145,6 @@ if __name__ == "__main__":
     if len(sys.argv) > 1:
         test_host_reset(sys.argv[1])
     test_trace_v2()
+    test_fork_labels()
     test_plans()
     test_sprite_pairing()

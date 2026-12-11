@@ -65,7 +65,7 @@ import time
 from pathlib import Path
 
 APP_NAME = "Brico68k Emulator"
-APP_VERSION = "1.30"
+APP_VERSION = "1.31"
 TOOL_DIR = Path(__file__).resolve().parent
 WORK_DIR = TOOL_DIR / "brico68k_emulator"
 CONFIG_PATH = WORK_DIR / "config.json"
@@ -2729,6 +2729,142 @@ def parse_uint(text):
         return int(m.group()) if m else 0
 
 
+class TraceDebugger:
+    """Emulate the Pico mailbox and receive the ROM's actual TRACE v2 frames."""
+
+    STEP, CONTINUE, GET_REGS, READ_MEM, RUN_UNTIL, WRITE_MEM = range(6)
+    SLICE = 60_000
+
+    def __init__(self, rom, cart=None, card="none", z80=1, watchdog=1, faults=()):
+        if len(rom) != 0x20000 or rom[0x80:0x88] != b"BricoNeo":
+            raise ValueError("Load a 128 KiB Brico68k ROM with the TRACE v2 boot hook.")
+        self.rom = bytearray(rom)
+        self.core = Core()
+        self.core.load_cart(cart)
+        self.core.load_card(card)
+        self.core.lib.neo_set_options(z80, watchdog)
+        apply_faults(self.core, faults)
+        self.counter = 0
+        self.stop = None
+        self.state = "waiting"
+        self._armed = 0
+        self._words = []
+        self._frames = []
+        self.core.lib.neo_watch(self._watch)
+        self._mailbox(self.CONTINUE)
+        self.core.power_on()
+        for _ in range(4):
+            if self.poll():
+                return
+        raise ValueError("The ROM did not send a TRACE v2 stop frame. Use fork 1.36-nic034-27 or newer with working WRAM.")
+
+    def _watch(self, offset, _cycle):
+        if self._armed:
+            self._armed -= 1
+            if not self._armed and len(self._words) <= 256:
+                self._words.append((offset >> 1) & 0xFFFF)
+        elif offset == 0x1FF02:
+            self._armed = 2
+        elif offset == 0x1FF00:
+            self._frames.append(self._words)
+            self._words = []
+
+    def _mailbox(self, command, arg0=0, arg1=0):
+        struct.pack_into(">IIH", self.rom, 0x1FFF0, arg0, arg1, 0)
+        struct.pack_into(">HH", self.rom, 0x1FFFC, command, self.counter)
+        self.core.load(self.rom)
+
+    def poll(self):
+        if self.state == "stopped":
+            return self.stop
+        self.core.lib.neo_run(self.SLICE)
+        for frame in self._frames:
+            if (len(frame) == 5 and frame[0] == 0xDB02 and frame[4] == self.counter
+                    and not frame[3] & 1):
+                self.stop = (frame[1], (frame[2] << 16) | frame[3])
+                self.state = "stopped"
+                break
+        self._frames.clear()
+        return self.stop
+
+    def _send(self, command, arg0=0, arg1=0):
+        if self.state != "stopped":
+            raise ValueError("Wait for the 68000 to stop.")
+        self._frames.clear()
+        self.counter = (self.counter + 1) & 0xFFFF
+        self._mailbox(command, arg0, arg1)
+
+    def _exchange(self, command, count, arg0=0, arg1=0):
+        self._send(command, arg0, arg1)
+        self.core.lib.neo_run(self.SLICE)
+        if len(self._frames) != 1 or len(self._frames[0]) != count:
+            self.stop = None
+            self.state = "waiting"
+            self._frames.clear()
+            raise ValueError(f"Expected a TRACE v2 reply of {count} words. Restart the debugger to resynchronise.")
+        return self._frames.pop()
+
+    def registers(self):
+        words = self._exchange(self.GET_REGS, 37)
+        values = [(words[i] << 16) | words[i + 1] for i in range(0, 34, 2)]
+        regs = dict(zip([f"D{i}" for i in range(8)] + [f"A{i}" for i in range(7)] + ["SSP", "USP"], values))
+        regs.update(A7=regs["SSP" if words[34] & 0x2000 else "USP"],
+                    SR=words[34], PC=(words[35] << 16) | words[36])
+        return regs
+
+    @staticmethod
+    def _check_memory(address, size):
+        end = address + size - 1
+        if not 0 <= address <= end <= 0xFFFFFF:
+            raise ValueError("Use a 24-bit address in the Neo Geo memory map.")
+        if address <= 0x3FFFFF and end >= 0x300000:
+            raise ValueError("The debugger leaves hardware I/O at $300000–$3FFFFF alone.")
+        if any(0xC00000 <= word < 0xD00000 and (word & 0x1FFFE) in (0x1FF00, 0x1FF02)
+               for word in range(address & ~1, end + 1, 2)):
+            raise ValueError("This range overlaps the BricoNeo output ports.")
+
+    def read(self, address, words):
+        if address & 1 or not 1 <= words <= 256:
+            raise ValueError("Read 1 to 256 words from an even address.")
+        self._check_memory(address, words * 2)
+        return self._exchange(self.READ_MEM, words, address, words)
+
+    def write(self, address, value, word):
+        size = 2 if word else 1
+        if word and address & 1:
+            raise ValueError("Use an even address for a word write.")
+        if not 0 <= value < 1 << (size * 8):
+            raise ValueError(f"The value must fit in {size * 8} bits.")
+        self._check_memory(address, size)
+        ssp = self.registers()["SSP"] & 0xFFFFFF
+        if address < ssp and address + size > ssp - 66:
+            raise ValueError("This write overlaps the TRACE exception frame or saved registers.")
+        self._exchange(self.WRITE_MEM, 0, address, value | (0x80000000 if word else 0))
+
+    def step(self):
+        self._send(self.STEP)
+        self.stop = None
+        self.state = "waiting"
+
+    def run_until(self, address, min_ssp=0):
+        if address & 1 or not 0 <= address <= 0xFFFFFF:
+            raise ValueError("Use an even 24-bit run-to address.")
+        self._send(self.RUN_UNTIL, address, min_ssp)
+        self.stop = None
+        self.state = "running"
+
+    def request_break(self):
+        if self.state != "running":
+            raise ValueError("Break applies during Run to.")
+        struct.pack_into(">H", self.rom, 0x1FFF8, 1)
+        self.core.load(self.rom)
+
+    def resume(self):
+        self._send(self.CONTINUE)
+        self.stop = None
+        self.state = "continued"
+
+
 EXC_NAMES = {2: "bus error", 3: "address error", 4: "illegal instruction", 5: "divide by zero", 6: "CHK",
              7: "TRAPV", 8: "privilege violation", 10: "line A opcode", 11: "line F opcode",
              24: "unexpected interrupt"}
@@ -3985,6 +4121,7 @@ def save_config(cfg):
 
 HELP_BUILTIN = ("Built-in: Help (this list), Reset (console reset), Power (power cycle: clears RAM), Clear,\n"
                 "Delay ms and ; comment (as on the BricoNeo console). Run script... plays a whole file.\n"
+                "Window: Dbg opens the 68000 debugger.\n"
                 "Simulated hardware faults: Faults tab (text mode: --fault, see --fault help).\n"
                 "Parameters: decimal, $hex or 0xhex, as on Brico16Bits (e.g. Dump $100000 16).\n")
 
@@ -3992,7 +4129,7 @@ HELP_BUILTIN = ("Built-in: Help (this list), Reset (console reset), Power (power
 def help_text(host):
     lines = [f"{len(host.exts)} extensions in this ROM:"]
     for n, a, t, d in host.exts:
-        lines.append(f"  {n:<13} [{TYPE_NAMES.get(t, t)}] {d}")
+        lines.append(f"  {n} => {d or TYPE_NAMES.get(t, t)}")
     return "\n".join(lines) + "\n" + HELP_BUILTIN
 
 
@@ -4605,6 +4742,132 @@ def test_cli(host, lines, watchdog, as_json=False):
 # ---------------------------------------------------------------------------
 # Window
 # ---------------------------------------------------------------------------
+def trace_window(root, start, mono):
+    import tkinter as tk
+    from tkinter import ttk
+
+    debugger = start()
+    window = tk.Toplevel(root)
+    window.title("68000 debugger v2")
+    window.minsize(630, 400)
+    window.geometry("720x460")
+    panel = ttk.Frame(window, padding=14)
+    panel.pack(fill="both", expand=True)
+    ttk.Label(panel, text="Debug session uses a separate emulated console.").pack(anchor="w")
+    status = tk.StringVar(window)
+    registers = tk.StringVar(window)
+    ttk.Label(panel, textvariable=status, font=mono).pack(anchor="w", pady=(6, 2))
+    ttk.Label(panel, textvariable=registers, font=mono, justify="left").pack(anchor="w", pady=(0, 8))
+
+    commands = ttk.Frame(panel)
+    commands.pack(fill="x", pady=(0, 6))
+    memory_row = ttk.Frame(panel)
+    memory_row.pack(fill="x", pady=(0, 6))
+    address = tk.StringVar(window, "$100000")
+    words = tk.StringVar(window, "8")
+    value = tk.StringVar(window, "0000")
+    word_write = tk.BooleanVar(window, True)
+    ttk.Label(commands, text="Address").pack(side="left", padx=(0, 4))
+    ttk.Entry(commands, textvariable=address, width=11, font=mono).pack(side="left", padx=(0, 4))
+    ttk.Label(memory_row, text="Words").pack(side="left", padx=(0, 4))
+    ttk.Entry(memory_row, textvariable=words, width=5, font=mono).pack(side="left")
+    ttk.Label(memory_row, text="Value (hex)").pack(side="left", padx=(12, 4))
+    ttk.Entry(memory_row, textvariable=value, width=8, font=mono).pack(side="left")
+    ttk.Checkbutton(memory_row, text="16-bit write", variable=word_write).pack(side="left", padx=4)
+    view = tk.Text(panel, height=8, width=60, font=mono, wrap="none", state="disabled")
+    scroll = ttk.Scrollbar(panel, command=view.yview)
+    view.configure(yscrollcommand=scroll.set)
+    scroll.pack(side="right", fill="y")
+    view.pack(fill="both", expand=True)
+
+    timer = None
+    stopped_buttons = []
+
+    def show_memory(text):
+        view.configure(state="normal")
+        view.delete("1.0", "end")
+        view.insert("1.0", text)
+        view.configure(state="disabled")
+
+    def refresh():
+        stopped = debugger.state == "stopped"
+        for button in stopped_buttons:
+            button.configure(state="normal" if stopped else "disabled")
+        stop_button.configure(state="normal" if debugger.state == "running" else "disabled")
+        if not stopped:
+            registers.set("")
+            status.set("Continued" if debugger.state == "continued" else "Waiting for TRACE v2 stop…")
+            return
+        regs = debugger.registers()
+        status.set(f"Stopped at ${regs['PC']:06X}    SR ${regs['SR']:04X}")
+        keys = [[f"{kind}{i}" for i in range(base, base + 4)] for kind in "DA" for base in (0, 4)]
+        keys.append(["SSP", "USP"])
+        registers.set("\n".join("    ".join(f"{key} ${regs[key]:08X}" for key in row) for row in keys))
+
+    def tick():
+        nonlocal timer
+        timer = None
+        try:
+            if debugger.poll():
+                refresh()
+            else:
+                timer = window.after(10, tick)
+        except ValueError as ex:
+            status.set(str(ex))
+
+    def action(fn, refresh_status=True):
+        def run():
+            nonlocal timer
+            try:
+                fn()
+                if refresh_status:
+                    refresh()
+                if timer is None and debugger.state != "stopped":
+                    timer = window.after(10, tick)
+            except ValueError as ex:
+                status.set(str(ex))
+        return run
+
+    def restart():
+        nonlocal debugger, timer
+        if timer is not None:
+            window.after_cancel(timer)
+            timer = None
+        debugger = start()
+        show_memory("")
+
+    def close():
+        if timer is not None:
+            window.after_cancel(timer)
+        window.destroy()
+
+    def read_memory():
+        base = int(address.get().strip().lstrip("$"), 16)
+        data = debugger.read(base, int(words.get().strip()))
+        show_memory("\n".join(f"${base + 2 * i:06X}    " + " ".join(f"{w:04X}" for w in data[i:i+8])
+                              for i in range(0, len(data), 8)))
+
+    def write_memory():
+        base = int(address.get().strip().lstrip("$"), 16)
+        word = word_write.get()
+        debugger.write(base, int(value.get().strip().lstrip("$"), 16), word)
+        show_memory(f"Wrote {16 if word else 8} bits at ${base:06X}.")
+
+    for row, title, fn in ((commands, "Step", lambda: debugger.step()),
+                           (commands, "Run to", lambda: debugger.run_until(int(address.get().strip().lstrip("$"), 16))),
+                           (commands, "Continue", lambda: debugger.resume()),
+                           (memory_row, "Read", read_memory), (memory_row, "Write", write_memory)):
+        button = ttk.Button(row, text=title, command=action(fn))
+        button.pack(side="left", padx=(4, 0))
+        stopped_buttons.append(button)
+    stop_button = ttk.Button(commands, text="Break", command=action(lambda: debugger.request_break(), False))
+    stop_button.pack(side="left", padx=4)
+    ttk.Button(commands, text="Restart", command=action(restart)).pack(side="right")
+    window.protocol("WM_DELETE_WINDOW", close)
+    refresh()
+    return window
+
+
 def main_gui(rom_arg=None):
     import tkinter as tk
     from tkinter import filedialog, ttk
@@ -4767,7 +5030,7 @@ def main_gui(rom_arg=None):
     b_copy = ttk.Button(chead, text="Copy", command=lambda: copy_text(con)); b_copy.pack(side="right", padx=6)
     b_clear = ttk.Button(chead, text="Clear", command=lambda: clear()); b_clear.pack(side="right")
     b_script = ttk.Button(chead, text="Run script...", command=lambda: run_script()); b_script.pack(side="right", padx=(0, 6))
-    ttk.Label(chead, text="Brico16Bits console: every command and its raw output", style="CardMuted.TLabel").pack(side="left")
+    ttk.Button(chead, text="Debugger v2", command=lambda: open_trace()).pack(side="left")
     ebar = ttk.Frame(conf, style="Card.TFrame", borderwidth=0); ebar.pack(fill="x", side="bottom", pady=(8, 0))
     b_send = ttk.Button(ebar, text="Send", width=8, style="Accent.TButton", command=lambda: send()); b_send.pack(side="right")
     cmd_var = tk.StringVar()
@@ -5525,6 +5788,24 @@ def main_gui(rom_arg=None):
         b_pause.configure(text="Pause" if st["running"] else "Run")
         sound_poll()
 
+    debugger_window = None
+
+    def open_trace():
+        nonlocal debugger_window
+        if debugger_window and debugger_window.winfo_exists():
+            debugger_window.lift()
+            return
+        if st["rom"] is None:
+            messagebox.showerror("Debugger v2", "Power on with a Brico68k ROM first.", parent=root)
+            return
+        rom, cart, card = st["rom"], st["cart"], card_profile()
+        z80 = 0 if z80_var.get().startswith("No") else 1
+        wd, faults = int(wd_var.get()), tuple(st["faults"])
+        try:
+            debugger_window = trace_window(root, lambda: TraceDebugger(rom, cart, card, z80, wd, faults), mono)
+        except ValueError as ex:
+            messagebox.showerror("Debugger v2", str(ex), parent=root)
+
     def send(line=None, from_plan=False):
         line = (line if line is not None else cmd_var.get()).strip()
         if not line:
@@ -5542,6 +5823,8 @@ def main_gui(rom_arg=None):
             clear(); return
         if word == "power":
             power_on(); return
+        if line.lower() in ("dbg", "dbg tui"):
+            open_trace(); return
         host = st["host"]
         if host is None:
             out("Power on first.\n", "err"); return

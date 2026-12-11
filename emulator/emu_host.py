@@ -186,6 +186,142 @@ def parse_uint(text):
         return int(m.group()) if m else 0
 
 
+class TraceDebugger:
+    """Emulate the Pico mailbox and receive the ROM's actual TRACE v2 frames."""
+
+    STEP, CONTINUE, GET_REGS, READ_MEM, RUN_UNTIL, WRITE_MEM = range(6)
+    SLICE = 60_000
+
+    def __init__(self, rom, cart=None, card="none", z80=1, watchdog=1, faults=()):
+        if len(rom) != 0x20000 or rom[0x80:0x88] != b"BricoNeo":
+            raise ValueError("Load a 128 KiB Brico68k ROM with the TRACE v2 boot hook.")
+        self.rom = bytearray(rom)
+        self.core = Core()
+        self.core.load_cart(cart)
+        self.core.load_card(card)
+        self.core.lib.neo_set_options(z80, watchdog)
+        apply_faults(self.core, faults)
+        self.counter = 0
+        self.stop = None
+        self.state = "waiting"
+        self._armed = 0
+        self._words = []
+        self._frames = []
+        self.core.lib.neo_watch(self._watch)
+        self._mailbox(self.CONTINUE)
+        self.core.power_on()
+        for _ in range(4):
+            if self.poll():
+                return
+        raise ValueError("The ROM did not send a TRACE v2 stop frame. Use fork 1.36-nic034-27 or newer with working WRAM.")
+
+    def _watch(self, offset, _cycle):
+        if self._armed:
+            self._armed -= 1
+            if not self._armed and len(self._words) <= 256:
+                self._words.append((offset >> 1) & 0xFFFF)
+        elif offset == 0x1FF02:
+            self._armed = 2
+        elif offset == 0x1FF00:
+            self._frames.append(self._words)
+            self._words = []
+
+    def _mailbox(self, command, arg0=0, arg1=0):
+        struct.pack_into(">IIH", self.rom, 0x1FFF0, arg0, arg1, 0)
+        struct.pack_into(">HH", self.rom, 0x1FFFC, command, self.counter)
+        self.core.load(self.rom)
+
+    def poll(self):
+        if self.state == "stopped":
+            return self.stop
+        self.core.lib.neo_run(self.SLICE)
+        for frame in self._frames:
+            if (len(frame) == 5 and frame[0] == 0xDB02 and frame[4] == self.counter
+                    and not frame[3] & 1):
+                self.stop = (frame[1], (frame[2] << 16) | frame[3])
+                self.state = "stopped"
+                break
+        self._frames.clear()
+        return self.stop
+
+    def _send(self, command, arg0=0, arg1=0):
+        if self.state != "stopped":
+            raise ValueError("Wait for the 68000 to stop.")
+        self._frames.clear()
+        self.counter = (self.counter + 1) & 0xFFFF
+        self._mailbox(command, arg0, arg1)
+
+    def _exchange(self, command, count, arg0=0, arg1=0):
+        self._send(command, arg0, arg1)
+        self.core.lib.neo_run(self.SLICE)
+        if len(self._frames) != 1 or len(self._frames[0]) != count:
+            self.stop = None
+            self.state = "waiting"
+            self._frames.clear()
+            raise ValueError(f"Expected a TRACE v2 reply of {count} words. Restart the debugger to resynchronise.")
+        return self._frames.pop()
+
+    def registers(self):
+        words = self._exchange(self.GET_REGS, 37)
+        values = [(words[i] << 16) | words[i + 1] for i in range(0, 34, 2)]
+        regs = dict(zip([f"D{i}" for i in range(8)] + [f"A{i}" for i in range(7)] + ["SSP", "USP"], values))
+        regs.update(A7=regs["SSP" if words[34] & 0x2000 else "USP"],
+                    SR=words[34], PC=(words[35] << 16) | words[36])
+        return regs
+
+    @staticmethod
+    def _check_memory(address, size):
+        end = address + size - 1
+        if not 0 <= address <= end <= 0xFFFFFF:
+            raise ValueError("Use a 24-bit address in the Neo Geo memory map.")
+        if address <= 0x3FFFFF and end >= 0x300000:
+            raise ValueError("The debugger leaves hardware I/O at $300000–$3FFFFF alone.")
+        if any(0xC00000 <= word < 0xD00000 and (word & 0x1FFFE) in (0x1FF00, 0x1FF02)
+               for word in range(address & ~1, end + 1, 2)):
+            raise ValueError("This range overlaps the BricoNeo output ports.")
+
+    def read(self, address, words):
+        if address & 1 or not 1 <= words <= 256:
+            raise ValueError("Read 1 to 256 words from an even address.")
+        self._check_memory(address, words * 2)
+        return self._exchange(self.READ_MEM, words, address, words)
+
+    def write(self, address, value, word):
+        size = 2 if word else 1
+        if word and address & 1:
+            raise ValueError("Use an even address for a word write.")
+        if not 0 <= value < 1 << (size * 8):
+            raise ValueError(f"The value must fit in {size * 8} bits.")
+        self._check_memory(address, size)
+        ssp = self.registers()["SSP"] & 0xFFFFFF
+        if address < ssp and address + size > ssp - 66:
+            raise ValueError("This write overlaps the TRACE exception frame or saved registers.")
+        self._exchange(self.WRITE_MEM, 0, address, value | (0x80000000 if word else 0))
+
+    def step(self):
+        self._send(self.STEP)
+        self.stop = None
+        self.state = "waiting"
+
+    def run_until(self, address, min_ssp=0):
+        if address & 1 or not 0 <= address <= 0xFFFFFF:
+            raise ValueError("Use an even 24-bit run-to address.")
+        self._send(self.RUN_UNTIL, address, min_ssp)
+        self.stop = None
+        self.state = "running"
+
+    def request_break(self):
+        if self.state != "running":
+            raise ValueError("Break applies during Run to.")
+        struct.pack_into(">H", self.rom, 0x1FFF8, 1)
+        self.core.load(self.rom)
+
+    def resume(self):
+        self._send(self.CONTINUE)
+        self.stop = None
+        self.state = "continued"
+
+
 EXC_NAMES = {2: "bus error", 3: "address error", 4: "illegal instruction", 5: "divide by zero", 6: "CHK",
              7: "TRAPV", 8: "privilege violation", 10: "line A opcode", 11: "line F opcode",
              24: "unexpected interrupt"}

@@ -4,6 +4,15 @@ Newest first. Release notes used to be kept on Google Drive; they now live here 
 Upstream references stay the same unless stated: Aurelien34/Brico68k `52c1c92`,
 Aurelien34/Brico16Bits `5859d6b`.
 
+## 2026-12-11 - ROM 1.36-nic034-28 and Emulator 1.31
+
+- Added `Nic034 -` to descriptions of extensions introduced or reworked in the fork.
+  The command names stay the same. `Echo`, `Color`, `TestFM` and `TestSsg` remain unlabelled.
+- The emulator's Console has a **Debugger v2** button and a `Dbg` command. It runs the ROM's TRACE
+  handler in a separate emulated console and supports registers, step, run to, break, continue,
+  and memory reads and writes.
+- BricoNeo Atelier 1.1 preserves the fork mark in translated descriptions.
+
 ## 2026-12-11 - ROM 1.36-nic034-27 and Compiler 1.8
 
 - Ported Aurélien's TRACE v2 handler and constants from Brico68k v1.36 (`3ecc7ab`).

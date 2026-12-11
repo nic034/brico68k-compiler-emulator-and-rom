@@ -1,13 +1,13 @@
 # CardInfo and CardDump
 
-Brico68k `1.36-nic034-27` samples memory cards on Neo Geo AES and MVS systems with a
+Brico68k `1.36-nic034-28` samples memory cards on Neo Geo AES and MVS systems with a
 card slot. The command reports the raw bus words for comparison between cards and runs.
 The firmware leaves serial number and CIS interpretation to the operator.
 
 ## On a console
 
 1. Copy `rom/ROM.BIO` to the root of the BricoNeo USB drive to load it in RAM. Open the
-   BricoNeo serial console with logging enabled. Run `Version` and confirm `1.36-nic034-27`.
+   BricoNeo serial console with logging enabled. Run `Version` and confirm `1.36-nic034-28`.
 2. Without a card, run `CardInfo 0 0` and expect `N/A`. Insert the card fully, run
    `TestInp` and check that both card-detect bits read 0. Record the card model and console
    revision with the raw output.
