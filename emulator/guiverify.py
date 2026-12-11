@@ -2,7 +2,7 @@
 Usage: python3.12 guiverify.py Brico68k_Emulator.py OUTDIR   (needs a display, e.g. xvfb-run)
 With the Python core the diagnosis step exceeds its 10 minute limit (4 checks fail): set
 BRICO68K_CORE to a C core (emulator/build/libneocore_zig.so) for the full run."""
-import importlib.util, json, subprocess, sys, time
+import importlib.util, json, re, subprocess, sys, time
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("emu", sys.argv[1]); m = importlib.util.module_from_spec(spec)
@@ -331,7 +331,7 @@ b["send"]("CartTest"); wait_idle()
 check("slot D3 stuck -> CartTest FAIL naming D3", badge("CartTest") == "FAIL" and "D3  never 1" in console()[-900:], console()[-600:])
 b["fault_clear"](); pump(0.1)
 b["send"]("Version"); wait_idle()
-check("Version shows the fork version", "1.35-nic034-" in console()[-400:], console()[-300:])
+check("Version shows the fork version", re.search(r"\b\d+\.\d+-nic034-\d+\b", console()[-400:]), console()[-300:])
 b["cart"].set("diag"); pump(0.3)
 check("PROG board inserted (lamp)", "PROG board" in b["lamps"]["cart"][1].cget("text"))
 b["send"]("CartDiag"); wait_idle()

@@ -5,7 +5,7 @@ typed characters echoed one by one (with one typing error fixed by backspace), C
 comments recoloured after Enter, [Timeout] on a timeout.
 Usage: python3 make_fake_console_log.py Brico68k_Emulator.py SCRIPT OUT [--fault SPEC]... [--z80 none]
                                        [--card none|snk|cis]"""
-import importlib.util, sys
+import importlib.util, struct, sys
 from pathlib import Path
 
 emu, script, out = sys.argv[1:4]
@@ -24,8 +24,10 @@ for _ in range(60):
 host = m.Host(core, rom)
 COL = lambda n: f"\x1b[38;5;{n}m"
 PROMPT = COL(13) + "> " + COL(15)
+major, minor, flags = struct.unpack_from(">HHH", rom, 0x88)
 o = ["\x1b[2J\x1b[H\n\nWelcome to BricoNeo - Compiled 2026-10-22 - Bouz/@AurelienBricole\n",
-     "Found BricoNeo ROM version 1.35. Special mode flags: 0x0003\n\nType " + COL(11) + "?" + COL(15) + " for help\n"]
+     f"Found BricoNeo ROM version {major}.{minor}. Special mode flags: 0x{flags:04x}\n\nType "
+     + COL(11) + "?" + COL(15) + " for help\n"]
 o.append(PROMPT)
 for raw in Path(script).read_text().splitlines():
     line = raw.strip()

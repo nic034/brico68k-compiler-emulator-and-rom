@@ -43,7 +43,7 @@ import zipfile
 from pathlib import Path
 
 APP_NAME = "Brico68k Compiler"
-APP_VERSION = "1.7"
+APP_VERSION = "1.8"
 
 TOOL_DIR = Path(__file__).resolve().parent
 WORK_DIR = TOOL_DIR / "brico68k_compiler"
@@ -521,7 +521,7 @@ def resolve_tools(auto, manual_vasm, manual_vlink, log, progress):
 # ---------------------------------------------------------------------------
 # Firmware build
 # ---------------------------------------------------------------------------
-def build_firmware(src_root, vasm, vlink, log, progress):
+def build_firmware(src_root, vasm, vlink, log, progress, version=None):
     src_root = Path(src_root)
     missing = check_source_files(src_root)
     if missing:
@@ -533,6 +533,9 @@ def build_firmware(src_root, vasm, vlink, log, progress):
     sources = sorted(src_root.glob("*.s"))
     ld = src_root / f"{TARGET_NAME}.ld"
     flags = ASM_FLAGS + [f"-I{src_root / 'inc'}"]
+    if version:
+        major, minor = version
+        flags.extend([f"-DVERSION_MAJOR={major}", f"-DVERSION_MINOR={minor}"])
     objs = [str(obj_dir / f"{src.stem}.o") for src in sources]
     steps = len(sources) + 1
 
@@ -651,15 +654,15 @@ def make_sp1_image(data, fill=0xFF):
         if data.find(BUS_MAGIC, tab + 1) >= 0 or tab + 8 + BUS_DATA > 0x8000:
             raise BuildError("TestBus CRC table: found twice, or not in the first 32 KB (see Brico68k.ld)")
         # TestBus image: each quarter padded with its own byte ($FF, $FE, $FD, $FC) so that
-        # no two quarters have the same CRC, then the CRC table above the output ports
+        # no two quarters have the same CRC, then fill the table in quarter 0.
         img = bytearray(data)
         while len(img) < SP1_SIZE:
             img.append((fill - (len(img) >> 15)) & 0xFF)
         img[PORT_OFFSET:PORT_OFFSET + 4] = bytes(4)
-        # probe: an offset (even, not the command block, the table, the ports) where the
-        # long word of the four quarters differs: busCheck (boot) names A15 / A16 from it
+        # The four probe longs must differ. Keep quarter 3's probe below its output
+        # ports and the debugger mailbox, which the Pico writes before a reset.
         probe = None
-        for off in range(0x7FF0, 0x100, -4):
+        for off in range((PORT_OFFSET & 0x7FFF) - 4, 0x100, -4):
             if tab <= off < tab + 8 + BUS_DATA or off + 4 > tab and off < tab:
                 continue
             vals = [bytes(img[q * 0x8000 + off:q * 0x8000 + off + 4]) for q in range(4)]
@@ -774,6 +777,7 @@ def fetch_github_source(repo, ref, dest, log, progress):
 # ---------------------------------------------------------------------------
 def full_build(source_mode, source_path, auto, manual_vasm, manual_vlink, out_dir, sp1, log, progress):
     t0 = time.time()
+    version = None
     with tempfile.TemporaryDirectory(prefix="b68ksrc_") as tmp:
         if source_mode == "zip":
             zp = Path(source_path)
@@ -791,19 +795,22 @@ def full_build(source_mode, source_path, auto, manual_vasm, manual_vlink, out_di
             progress(None, "Getting the source from GitHub...")
             src_root, ver = fetch_github_source(GITHUB_REPO, source_path, tmp, log, progress)
             log(f"GitHub source: {GITHUB_REPO} ({ver}) - original version, WITHOUT the review fixes.")
+            tag = re.fullmatch(r"v(\d+)\.(\d+)", ver)
+            if tag:
+                version = tuple(map(int, tag.groups()))
         else:
             src_root = find_source_root(source_path)
         log(f"Source: {src_root} ({describe_source(src_root)})")
         vasm, vlink = resolve_tools(auto, manual_vasm, manual_vlink, log, progress)
         log(f"vasm: {vasm}")
         log(f"vlink: {vlink}")
-        built = build_firmware(src_root, vasm, vlink, log, progress)
+        built = build_firmware(src_root, vasm, vlink, log, progress, version)
         data = built.read_bytes()
         fork = fork_version(src_root)
     checks = check_briconeo(data)
     final = make_sp1_image(data) if sp1 else data
     # The fork version (FORK_VERSION in inc/define.inc, e.g. "1.35-nic034-23") is only in the
-    # Version text, not in the header: read from the source, the header must announce its base (1.35).
+    # Version text, not in the header: read from the source, the header must announce its base.
     fv = re.match(r"(\d+)\.(\d+)-[A-Za-z0-9]+-(\d+)$", fork or "")
     if fv:
         log("Fork version: " + fork)

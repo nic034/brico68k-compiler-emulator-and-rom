@@ -1,6 +1,6 @@
 MEMORY {
 	VECTORS: org=0xc00000, len=0x80
-	ROM: org=0xc00080, len=0x1fe80	/* code ends before $C1FF00: $1FF00/$1FF02 are the BricoNeo output ports; $1FFE8-$1FFFF: TestBus CRC table (Brico68k Compiler) */
+	ROM: org=0xc00080, len=0x1fe80	/* $C1FF00/$C1FF02: BricoNeo output ports; $C1FFF0-$C1FFFF: debugger mailbox */
 }
 
 SECTIONS {

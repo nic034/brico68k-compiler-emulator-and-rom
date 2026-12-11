@@ -29,7 +29,7 @@
 	dc.l	EXC_CHK				; 6
 	dc.l	EXC_TRAPV			; 7
 	dc.l	EXC_PRIVILEGE		; 8
-	dc.l	TRACE				; 9  trace: BricoNeo step debugger (Trace.s, upstream 1.35)
+	dc.l	TRACE				; 9  BricoNeo debugger v2 (Trace.s, upstream v1.36)
 	dc.l	EXC_LINE_A			; 10
 	dc.l	EXC_LINE_F			; 11
 	dc.l	EXC_OTHER			; 12 (reserved)
@@ -74,7 +74,7 @@
 	; Magic word - 8 bytes
 	dc.b "BricoNeo"
 	; Version - 4 bytes
-	BRICONEO_VERSION 1,35			; upstream base; the fork version (FORK_VERSION) is not in the image
+	BRICONEO_VERSION 1,36			; base version in the BricoNeo header
 	; Special modes
 	dc.w BRICO_SPECIAL_FLAG_ENABLE_EXTENSIONS + BRICO_SPECIAL_FLAG_68K_SENDS_COMMANDS	; 128 KB image, no NeoDiag mirrors
 
@@ -134,7 +134,7 @@ EXTENSIONS_TABLE:
 	align 1
 	dc.b "Fork version "
 	FORK_VERSION
-	dc.b ": Nic034 fork of Aurelien34/Brico68k 1.35 (header: 1.35). No WRAM.",0
+	dc.b ": Nic034 fork of Aurelien34/Brico68k 1.36 (header: 1.36). No WRAM.",0
 	align 1
 	dc.l $ffffffff ; No more extensions
 
@@ -151,7 +151,28 @@ START:
 	; is shown on screen (16 bands, A1 at the top) until a command arrives.
 	JsrA6 busCheck
 	tst.l d5
-	beq.s WAIT_FOR_COMMAND
+	bne.s .busFault
+
+	; Dbg sets this mailbox before restarting a BricoNeo ROM. The normal
+	; image contains padding here and Continue advances CTR before resuming.
+	cmpi.w #DEBUG_CMD_CONTINUE,(DEBUG_MAILBOX_CMD).l
+	bne.s WAIT_FOR_COMMAND
+	tst.w (DEBUG_MAILBOX_CTR).l
+	bne.s WAIT_FOR_COMMAND
+	tst.l (DEBUG_MAILBOX_ARG0).l
+	bne.s WAIT_FOR_COMMAND
+	tst.l (DEBUG_MAILBOX_ARG1).l
+	bne.s WAIT_FOR_COMMAND
+	tst.w (DEBUG_MAILBOX_BREAK).l
+	bne.s WAIT_FOR_COMMAND
+	; Give the Pico time to drain pre-reset traffic after re-enabling the ROM bus.
+	move.w #4095,d0
+.drain:
+	dbra d0,.drain
+	Breakpoint
+	bra.s WAIT_FOR_NO_COMMAND		; preserve T while stepping through the command loop
+
+.busFault:
 	jmp BUS_SCREEN
 
 EOT_AND_WAIT:
@@ -159,6 +180,7 @@ EOT_AND_WAIT:
 WAIT_FOR_COMMAND:
 	; Wait for the command to be 0 again
 	DisableInterrupts ; Interrupts are disabled in extensions by default as the work RAM might not work
+WAIT_FOR_NO_COMMAND:
 .loop_wait_for_no_command:
 	WatchDog
 	move.l (BRICO_COMMAND_IN).l,d0	; move sets Z: no separate cmp needed

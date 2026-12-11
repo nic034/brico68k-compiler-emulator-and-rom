@@ -4,6 +4,21 @@ Newest first. Release notes used to be kept on Google Drive; they now live here 
 Upstream references stay the same unless stated: Aurelien34/Brico68k `52c1c92`,
 Aurelien34/Brico16Bits `5859d6b`.
 
+## 2026-12-11 - ROM 1.36-nic034-27 and Compiler 1.8
+
+- Ported Aurélien's TRACE v2 handler and constants from Brico68k v1.36 (`3ecc7ab`).
+  The ROM stops at the command loop when Brico16Bits initialises the debugger mailbox.
+  The normal boot path still starts the diagnostic extensions without a debugger.
+- Compiler 1.8 places the TestBus A15/A16 probes before the output ports and the
+  debugger mailbox. Starting `Dbg` and changing mailbox contents leaves the probes intact.
+- Builds from an official GitHub release tag pass that version to the assembler.
+- Rebuilt the 128 KiB ROM with all 36 extensions and 87,226 bytes available for code.
+  The linked handler matches the 252 bytes in Brico16Bits v1.11. The emulated test covers
+  register and memory requests, stepping, continue, run to address, break, TestBus and reset.
+  Compared 2,638 command runs across 570 scenarios before and after the port. The deterministic
+  output differences were the version text and one timing-derived StressRam seed.
+  BricoNeo hardware validation is pending.
+
 ## 2026-12-06 - ROM 1.35-nic034-26 and Emulator 1.30
 
 - **TestBus** processes two bytes per CRC loop branch. Emulated time fell from 919 to 864 ms.

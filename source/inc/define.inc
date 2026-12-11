@@ -100,12 +100,12 @@ REG_CRDNORMAL equ $3A0019
 MEMCARD_BASE equ $800000
 
 	; Version of this fork (nic034/brico68k-compiler-emulator-and-rom): upstream base
-	; 1.35 + build NN, shown by the Version command and the ? list. The header
+	; 1.36 + build NN, shown by the Version command and the ? list. The header
 	; (BRICONEO_VERSION in Brico68k.s) keeps the upstream base: Brico16Bits
-	; shows "Found BricoNeo ROM version 1.35". Brico68k Compiler checks that the
+	; shows "Found BricoNeo ROM version 1.36". Brico68k Compiler checks that the
 	; header equals the base of this string.
 	macro FORK_VERSION
-		dc.b "1.35-nic034-26"
+		dc.b "1.36-nic034-27"
 	endm
 
 	macro BRICONEO_VERSION
@@ -162,7 +162,7 @@ MEMCARD_BASE equ $800000
 	; between these two instructions) and the address of the next one is
 	; the value. Keep the two reads back to back, from code in the BIOS
 	; socket, with interrupts masked (the firmware runs at SR=$2700; the
-	; upstream Trace.s port_write_d0 masks them itself): an interrupt or a
+	; upstream Trace.s masks them in its full stop path): an interrupt or a
 	; trace exception in between would shift the captured value.
 	macro InlinePortWriteD0
 		and.l #$0000ffff,d0				; cleanup high word
