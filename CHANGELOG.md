@@ -4,6 +4,11 @@ Newest first. Release notes used to be kept on Google Drive; they now live here 
 Upstream references stay the same unless stated: Aurelien34/Brico68k `52c1c92`,
 Aurelien34/Brico16Bits `5859d6b`.
 
+## 2026-12-11 - ROM 1.36-nic034-30
+
+- Restored plain descriptions for all 36 extensions in the BricoNeo command list and in the
+  emulator's Help. BricoNeo Atelier 1.3 displays the translated descriptions directly.
+
 ## 2026-12-11 - ROM 1.36-nic034-29
 
 - The extension descriptions use `NI -` for additions and reworks from Nic034 and `BZ -` for

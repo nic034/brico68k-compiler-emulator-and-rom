@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 
 
-APP_VERSION = "1.2"
+APP_VERSION = "1.3"
 GITHUB_REPO = "nic034/brico68k-compiler-emulator-and-rom"
 ROM_BYTES = 128 * 1024
 ROM_MAGIC = b"BricoNeo"
@@ -488,14 +488,7 @@ HANDLED_IN_GUI = {"sendrom", "sendrompart", "bootsel", "dbg"}
 
 
 def test_details(command):
-    details = TESTS.get(command.name.lower())
-    if details is None:
-        return "Autres", command.name, command.description, ""
-    group, title, description, default = details
-    author, separator, _ = command.description.partition(" - ")
-    if separator and author in {"NI", "BZ", "Nic034"}:
-        description = author + separator + description
-    return group, title, description, default
+    return TESTS.get(command.name.lower(), ("Autres", command.name, command.description, ""))
 
 
 def prepare_command(typed, catalog):

@@ -98,15 +98,14 @@ def test_trace_v2():
     print("TRACE v2: boot, all six commands, break, probe and normal reset verified")
 
 
-def test_fork_labels():
+def test_extension_descriptions():
     exts = emu.parse_extensions(ROM)
-    upstream = {name for name, _, _, desc in exts if desc.startswith("BZ - ")}
-    assert upstream == {"Echo", "Color", "TestFM", "TestSsg"}
-    assert len(exts) == 36 and sum(desc.startswith("NI - ") for _, _, _, desc in exts) == 32
+    assert len(exts) == 36
+    assert all(not desc.startswith(("NI - ", "BZ - ", "Nic034 - ")) for _, _, _, desc in exts)
     help_output = emu.help_text(emu.Host(emu.Core(), ROM))
-    assert "TestVectors => NI - Vector table switch, system ROM / cartridge (REG_SWPBIOS / REG_SWPROM). No WRAM." in help_output
-    assert "Echo => BZ - Returns P1. No WRAM." in help_output
-    print("Extension list: 32 NI labels and four BZ labels")
+    assert "TestVectors => Vector table switch, system ROM / cartridge (REG_SWPBIOS / REG_SWPROM). No WRAM." in help_output
+    assert "Echo => Returns P1. No WRAM." in help_output
+    print("Extension list: 36 plain descriptions")
 
 
 def test_plans():
@@ -146,6 +145,6 @@ if __name__ == "__main__":
     if len(sys.argv) > 1:
         test_host_reset(sys.argv[1])
     test_trace_v2()
-    test_fork_labels()
+    test_extension_descriptions()
     test_plans()
     test_sprite_pairing()
