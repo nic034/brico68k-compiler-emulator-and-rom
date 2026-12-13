@@ -26,14 +26,17 @@ from datetime import datetime
 from pathlib import Path
 
 
-APP_VERSION = "1.5"
+APP_VERSION = "1.6"
 PYSERIAL_VERSION = "3.5"
 GITHUB_REPO = "nic034/brico68k-compiler-emulator-and-rom"
 ROM_BYTES = 128 * 1024
 ROM_MAGIC = b"BricoNeo"
 ANSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 ANSI_PROMPT = re.compile(rb"\x1b\[[0-9;]*m> \x1b\[[0-9;]*m\Z")
-PLAIN_PROMPT = re.compile(r"(?:^|\n)> \Z")
+PLAIN_PROMPT = re.compile(r"(?:^|\n)>[ \t]*(?:\n)?\Z")
+WELCOME = re.compile(r"(?im)^[ \t]*Welcome to BricoNeo\b([^\n]*)")
+REMOTE_KEYBOARD = re.compile(r"(?im)^Remote keyboard mode\. Keys")
+FORK_ROM_VERSION = re.compile(r"\bfork version\s+(\d+\.\d+(?:[.-][a-z0-9]+)*)\b", re.I)
 ROM_ACK = re.compile(rb"(?:^|[\r\n])(OK|ERROR) ([^\r\n]*)[\r\n]")
 NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 NUMBER = re.compile(r"(?:-?[0-9]+|(?:\$|0x)[0-9a-fA-F]+)")
@@ -244,31 +247,60 @@ def serial_id(text):
     return re.sub(r"[^a-zA-Z0-9]", "", text).lower()
 
 
-def port_from_info(info):
+def windows_brico_interfaces():
+    # usbser can report identical friendly names and pySerial can omit the location.
+    command = r"""
+Get-PnpDevice -Class Ports -PresentOnly |
+    Where-Object { $_.InstanceId -match '^USB\\VID_CAFE&PID_(4002|4003)&MI_(00|02)\\' } |
+    ForEach-Object { "$($_.FriendlyName)`t$($_.InstanceId)" }
+"""
+    try:
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                                check=True, capture_output=True, encoding="utf-8", errors="replace",
+                                timeout=8, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    matches = re.findall(r"\((COM\d+)\)[ \t]*\tUSB\\VID_CAFE&PID_(?:4002|4003)&MI_(00|02)\\",
+                         result.stdout, re.I)
+    return {port.upper(): int(interface) for port, interface in matches}
+
+
+def port_from_info(info, interface_number=None):
     desc = info.description or "Port série"
     identity = " ".join((desc, info.product or "", info.interface or "")).lower()
-    known = "briconeo" in identity or (info.vid == 0xCAFE and info.pid in (0x4002, 0x4003))
+    known = (interface_number is not None or "briconeo" in identity
+             or (info.vid == 0xCAFE and info.pid in (0x4002, 0x4003)))
     location = info.location or ""
     suffix = re.search(r":[\dx]+\.(\d+)$", location)
-    itf = int(suffix[1]) if suffix else None
-    if known and sys.platform == "darwin" and info.device.startswith("/dev/cu.usbmodem"):
+    itf = int(suffix[1]) if suffix else interface_number
+    if itf is None and known and sys.platform == "darwin" and info.device.startswith("/dev/cu.usbmodem"):
         if info.device[-1] in "13":
             itf = int(info.device[-1]) - 1
     role = "inconnu"
-    if known and ("briconeo data" in identity or itf == 2):
-        role, desc = "data", "BricoNeo Data"
-    elif known and ("briconeo console" in identity or itf == 0 or info.pid == 0x4003):
-        role, desc = "console", "BricoNeo Console"
-    elif known:
-        desc = "BricoNeo · interface à identifier"
+    if known:
+        if itf == 0:
+            role = "console"
+        elif itf == 2 or "briconeo data" in identity:
+            role = "data"
+        elif "briconeo console" in identity or info.pid == 0x4003:
+            role = "console"
+        desc = {"console": "BricoNeo Console", "data": "BricoNeo Data",
+                "inconnu": "BricoNeo · interface à identifier"}[role]
     return Port(info.device, role, desc, serial_id(info.serial_number or ""),
                 location[:suffix.start()] if suffix else location)
 
 
 def discover_ports(on_install=None):
     _, list_ports = serial_modules(on_install)
-    return tuple(port_from_info(info) for info in sorted(list_ports.comports())
-                 if not info.device.startswith("/dev/tty.usbmodem"))
+    infos = [info for info in sorted(list_ports.comports()) if not info.device.startswith("/dev/tty.usbmodem")]
+    ports = [port_from_info(info) for info in infos]
+    if sys.platform == "win32" and any(port.role == "inconnu" and info.vid == 0xCAFE
+                                       for port, info in zip(ports, infos)):
+        interfaces = windows_brico_interfaces()
+        ports = [port_from_info(info, interfaces[port.device.upper()])
+                 if port.role == "inconnu" and port.device.upper() in interfaces else port
+                 for port, info in zip(ports, infos)]
+    return tuple(ports)
 
 
 def matching_data_port(ports, console, banner_serial):
@@ -370,29 +402,58 @@ class SerialLink:
             raise LinkError("Le port série a accepté un nombre d’octets incomplet.")
 
     def connect(self):
+        if self.port.role == "data":
+            raise LinkError(f"{self.port.device} est le port Data. Choisis le COM console.")
+        self.endpoint = self.open_port(self.port.device)
         try:
-            self.endpoint = self.open_port(self.port.device)
-            banner = self._frame(7.0, remote=True)
+            banner = self.read_startup()
         except LinkError as exc:
             raise LinkError(
                 f"Aucune invite BricoNeo sur {self.port.device}. Choisis le COM console et ferme PuTTY."
             ) from exc
-        if not re.search(r"(?im)^Welcome to BricoNeo\b", banner):
+        welcome = WELCOME.search(banner)
+        if not welcome and self.port.role != "console":
             raise LinkError(f"Le port {self.port.device} a répondu sans bannière BricoNeo.")
-        match = re.search(r"(?im)^Welcome to BricoNeo(.*?)\s*-\s*Compiled\s+([^\n]+?)(?:\s+-|$)", banner)
-        if match:
-            build = match[1].strip()
-            self.firmware = f"{build} · {match[2].strip()}" if build else match[2].strip()
-        else:
-            self.firmware = "Brico16Bits"
-        match = re.search(r"(?im)^SN:\s*([^\n]+)", banner)
-        self.serial = match[1].strip() if match else ""
+        self.firmware = "BricoNeo"
+        if welcome:
+            build = re.search(r"^(.*?)\s*-\s*Compiled\s+(.+?)(?:\s+-|$)", welcome[1], re.I)
+            label = build.groups() if build else (welcome[1],)
+            self.firmware = " · ".join(part.strip() for part in label if part.strip()) or self.firmware
+        match = re.search(r"(?im)^SN:[ \t]*([^\n]+)", banner)
+        self.serial = match[1].strip() if match else self.port.serial
         match = re.search(r"(?im)^Found BricoNeo ROM version\s+(\d+\.\d+)", banner)
         self.rom = match[1] if match else ""
-        self.log("usb", banner)
-        self.commands = parse_catalog(banner)
-        if not self.commands:
-            self.refresh()
+        if banner:
+            self.log("usb", banner)
+        commands = parse_catalog(banner) if welcome else {}
+        if commands:
+            self.set_catalog(commands)
+        else:
+            commands = self.refresh()
+            if not welcome and not {"sendrompart", "listroms", "readwords"}.issubset(commands):
+                raise LinkError(f"Le catalogue sur {self.port.device} n’a pas confirmé le BricoNeo.")
+
+    def read_startup(self):
+        if self.port.role != "console":
+            return self._frame(7.0, remote=True)
+        banner = None
+        try:
+            banner = self._frame(2.5, remote=True)
+        except LinkError:
+            pass
+        if banner is not None and WELCOME.search(banner):
+            return banner
+
+        # A fresh DTR assertion asks the firmware to print its startup banner again.
+        self.endpoint.dtr = False
+        time.sleep(0.15)
+        self.endpoint.dtr = True
+        try:
+            return self._frame(4.5, remote=True)
+        except LinkError:
+            if banner is None:
+                raise
+            return banner
 
     def close(self):
         if self.endpoint is not None:
@@ -434,8 +495,8 @@ class SerialLink:
             plain_ready = not chunk and now - last_rx >= 0.14 and PLAIN_PROMPT.search(tail)
             if ready is not None or plain_ready or ANSI_PROMPT.search(raw[-80:]) or remote:
                 body = readable(raw)
-                if remote and re.search(r"(?im)^Remote keyboard mode\. Keys", body):
-                    if re.search(r"(?im)^Welcome to BricoNeo\b", body):
+                if remote and REMOTE_KEYBOARD.search(body):
+                    if self.port.role == "console" or WELCOME.search(body):
                         self._write(self.endpoint, b"\t")
                     remote = False
                 if echo and not any(line.strip() in (echo, "> " + echo) for line in body.splitlines()):
@@ -472,8 +533,15 @@ class SerialLink:
         commands = parse_catalog(self.command("?", 9.0))
         if not commands:
             raise LinkError("La réponse à « ? » ne contient aucune commande BricoNeo reconnue.")
-        self.commands = commands
+        self.set_catalog(commands)
         return commands
+
+    def set_catalog(self, commands):
+        self.commands = commands
+        version = commands.get("version")
+        match = FORK_ROM_VERSION.search(version.description) if version and version.extension else None
+        if match:
+            self.rom = f"Brico68k {match[1]}"
 
     def upload(self, image, data_port, progress):
         if data_port:
@@ -837,8 +905,13 @@ class BenchWorker(threading.Thread):
         self.snapshot()
 
     def connect(self, port):
-        self.link = SerialLink(port, self.log)
-        self.link.connect()
+        link = SerialLink(port, self.log)
+        try:
+            link.connect()
+        except (AtelierError, OSError):
+            link.close()
+            raise
+        self.link = link
         self.snapshot()
         self.emit("message", f"BricoNeo connecté sur {port.device}.")
 
@@ -905,8 +978,8 @@ class BenchWorker(threading.Thread):
         if FIRMWARE_ERROR.search(output):
             raise AtelierError(output)
         if name == "LoadBank":
-            self.link.refresh()
             self.link.rom = ""
+            self.link.refresh()
             self.snapshot()
             self.emit("clear_results")
             self.emit("message", f"Banque {index} chargée en RAM. Catalogue actualisé.")
@@ -1695,7 +1768,7 @@ class Atelier:
 
     def set_ports(self, ports):
         consoles = [port for port in ports if port.role != "data"]
-        self.ports = {port.device: port for port in consoles}
+        self.ports = {port.device: port for port in ports}
         self.port_select.configure(values=[port.label for port in consoles])
         known = [port for port in consoles if port.role == "console"]
         if not self.port and len(known) == 1 and not self.port_text.get():
