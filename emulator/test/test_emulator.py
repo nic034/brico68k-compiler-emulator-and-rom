@@ -2,6 +2,7 @@
 
 python emulator/test/test_emulator.py [C core]
 """
+import binascii
 import struct
 import sys
 import tempfile
@@ -10,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 import Brico68k_Emulator as emu
-from BricoNeo_Atelier import AtelierError, BenchWorker, Port, parse_cart_block
+from BricoNeo_Atelier import AtelierError, BenchWorker, Port, SerialLink, parse_cart_block, suggest_dump_sizes
 
 ROM = (ROOT / "rom" / "ROM.BIO").read_bytes()
 
@@ -134,29 +135,45 @@ def test_cart_dump(core_path=None):
         assert status == "eot" and result.startswith("ERROR: CartDump"), (args, status, result)
         assert core.lib.neo_cart_writes() == writes
 
-    class TestLink:
-        commands = {"cartdump": True}
-        port = Port("TEST", "console", "Test")
+    class ConsoleEndpoint:
+        response = b""
         corrupt_once = True
 
-        def command(self, line, *, quiet):
-            assert quiet
+        def write(self, data):
+            line = data.decode("ascii").removesuffix("\r")
             status, result, _ = host.run_blocking(line)
             assert status == "eot"
             if self.corrupt_once:
                 self.corrupt_once = False
                 head, checksum = result.strip().rsplit(" ", 1)
-                return f"{head} {int(checksum, 16) ^ 1:04X}"
-            return result
+                result = f"{head} {int(checksum, 16) ^ 1:04X}"
+            self.response = f"{line}\r\n{result}\r\n\x1b[95m> \x1b[0m".encode("ascii")
+            return len(data)
+
+        @property
+        def in_waiting(self):
+            return min(len(self.response), 173)
+
+        def read(self, size):
+            chunk, self.response = self.response[:size], self.response[size:]
+            return chunk
 
     worker = BenchWorker()
-    worker.link = TestLink()
+    worker.link = SerialLink(Port("TEST", "console", "Test"), worker.log)
+    worker.link.endpoint = ConsoleEndpoint()
+    worker.link.commands = {"cartdump": True}
+    writes = core.lib.neo_cart_writes()
+    worker.probe_cart()
+    assert ("cart_header", (0x0999, 3 * mib)) in tuple(worker.events.queue)
+    assert core.lib.neo_cart_writes() == writes
+    assert any("Relance du bloc" in str(item) for item in tuple(worker.events.queue))
     with tempfile.TemporaryDirectory() as path:
         worker.dump_cart(path, 1, 1, 0)
         output, = Path(path).iterdir()
         assert (output / "P1.bin").read_bytes() == cart.data[:1024]
         assert (output / "P2.bin").read_bytes() == cart.data[mib:mib + 1024]
-        assert any("Relance du bloc" in str(item) for item in tuple(worker.events.queue))
+        assert not list(output.glob("P2-bank*.bin"))
+        assert core.lib.neo_cart_writes() == writes
     with tempfile.TemporaryDirectory() as path:
         worker.cancel.set()
         worker.dump_cart(path, 1, 1, 0)
@@ -167,7 +184,63 @@ def test_cart_dump(core_path=None):
         pass
     else:
         raise AssertionError("CartDump accepted a wrong CRC16")
-    print(f"{core.kind}: P1 vectors, P2 banks, bounds, CRC retry, export and cancellation verified")
+    core.load_cart("none")
+    try:
+        worker.probe_cart()
+    except AtelierError as exc:
+        assert "Signature NEO-GEO absente" in str(exc)
+    else:
+        raise AssertionError("CartDump accepted a missing header")
+    print(f"{core.kind}: P1 vectors, P2 banks, bounds, serial frames, header and CRC retry verified")
+
+
+def test_cart_banked_export():
+    mib = 1 << 20
+    assert suggest_dump_sizes(mib // 2) == (512, 0, 0)
+    assert suggest_dump_sizes(mib + mib // 2) == (1024, 512, 0)
+    assert suggest_dump_sizes(2 * mib) == (1024, 1024, 0)
+    assert suggest_dump_sizes(3 * mib) == (1024, 1024, 2)
+    assert suggest_dump_sizes(3 * mib + 1024) == (1024, 1024, 3)
+    assert suggest_dump_sizes(9 * mib) == (1024, 1024, 8)
+    for unsupported in (0, mib + 1, 9 * mib + 1024, 0xFFFFFFFF):
+        assert suggest_dump_sizes(unsupported) is None
+
+    cart = emu.make_cart("test")
+    bank_0, bank_1 = cart.data[mib:2 * mib], cart.data[2 * mib:]
+    banks = (bank_0, bank_1, bank_0)
+    worker = BenchWorker()
+
+    class BankedLink:
+        commands = {"cartdump": True}
+        port = Port("TEST", "console", "Test")
+        cancel_on_bank = None
+
+        def command(self, line, *, quiet):
+            name, address, count, selector = line.split()
+            assert quiet and name == "CartDump"
+            address, count, selector = int(address[1:], 16), int(count), int(selector)
+            if selector == self.cancel_on_bank:
+                worker.cancel.set()
+            offset = address - 0x200000
+            data = banks[selector - 1][offset:offset + 2 * count]
+            crc = binascii.crc_hqx(data, 0xFFFF)
+            return f"CD1 {address:08X} {selector:04X} {count:04X} {data.hex().upper()} {crc:04X}"
+
+    worker.link = BankedLink()
+    with tempfile.TemporaryDirectory() as path:
+        worker.dump_cart(path, 0, 1024, len(banks))
+        output, = Path(path).iterdir()
+        assert (output / "P2.bin").read_bytes() == b"".join(banks)
+        for index, bank in enumerate(banks):
+            assert (output / f"P2-bank{index:02d}.bin").read_bytes() == bank
+        assert not (output / "P1.bin").exists()
+        assert any("banque 2 identique à la banque 0" in str(item) for item in worker.events.queue)
+        assert ("progress", (3 * mib, 3 * mib)) in worker.events.queue
+    with tempfile.TemporaryDirectory() as path:
+        worker.link.cancel_on_bank = 2
+        worker.dump_cart(path, 0, 1024, len(banks))
+        assert not list(Path(path).iterdir())
+    print("Banked export: size hints, first and last blocks, mirrored banks and cancellation verified")
 
 
 def test_plans():
@@ -210,5 +283,6 @@ if __name__ == "__main__":
     test_trace_v2()
     test_extension_descriptions()
     test_cart_dump()
+    test_cart_banked_export()
     test_plans()
     test_sprite_pairing()

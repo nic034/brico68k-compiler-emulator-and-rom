@@ -4,6 +4,12 @@ Newest first. Release notes used to be kept on Google Drive; they now live here 
 Upstream references stay the same unless stated: Aurelien34/Brico68k `52c1c92`,
 Aurelien34/Brico16Bits `5859d6b`.
 
+## 2026-12-13 - Atelier 1.5
+
+- **Cartouche** reads the game header over COM and proposes editable P1 and P2 sizes.
+- Standard banking exports each P2 window separately and keeps the combined `P2.bin`.
+- Verified serial framing, block retry, bank aliases and banked export cancellation in the emulator bench.
+
 ## 2026-12-13 - ROM 1.36-nic034-31 and Atelier 1.4
 
 - Added `CartDump` for the CPU-visible P1 and P2 ROM windows. It reads the cartridge vectors and

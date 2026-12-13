@@ -18,12 +18,13 @@ import time
 import urllib.error
 import urllib.request
 from collections import deque
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 
-APP_VERSION = "1.4"
+APP_VERSION = "1.5"
 GITHUB_REPO = "nic034/brico68k-compiler-emulator-and-rom"
 ROM_BYTES = 128 * 1024
 ROM_MAGIC = b"BricoNeo"
@@ -41,6 +42,9 @@ FIRMWARE_ERROR = re.compile(
 ROM_READY = re.compile(r"(?im)^> Now send your file\s*$")
 CART_DUMP_FRAME = re.compile(r"CD1 ([0-9A-F]{8}) ([0-9A-F]{4}) ([0-9A-F]{4}) ([0-9A-F]+) ([0-9A-F]{4})")
 CART_DUMP_BLOCK = 1000
+CART_HEADER = 0x100
+CART_WINDOW_KIB = 1024
+CART_MAX_BANKS = 8
 P2_BASE = 0x200000
 
 
@@ -259,12 +263,24 @@ def parse_cart_block(output, address, size, selector):
 
 
 def validate_dump_sizes(p1_kib, p2_kib, banks):
-    if not (0 <= p1_kib <= 1024 and 0 <= p2_kib <= 1024 and 0 <= banks <= 8):
+    if not (0 <= p1_kib <= CART_WINDOW_KIB and 0 <= p2_kib <= CART_WINDOW_KIB and 0 <= banks <= CART_MAX_BANKS):
         raise AtelierError("Indique 0 à 1 024 Kio par fenêtre et 0 à 8 banques P2.")
     if not (p1_kib or p2_kib):
         raise AtelierError("Sélectionne au moins une ROM à dumper.")
-    if banks and p2_kib != 1024:
+    if banks and p2_kib != CART_WINDOW_KIB:
         raise AtelierError("Le banking standard utilise des fenêtres P2 de 1 024 Kio.")
+
+
+def suggest_dump_sizes(program_bytes):
+    total_kib, extra_bytes = divmod(program_bytes, 1024)
+    if extra_bytes or not 1 <= total_kib <= CART_WINDOW_KIB * (1 + CART_MAX_BANKS):
+        return None
+    p1_kib = min(total_kib, CART_WINDOW_KIB)
+    p2_total = total_kib - p1_kib
+    if p2_total <= CART_WINDOW_KIB:
+        return p1_kib, p2_total, 0
+    banks = (p2_total + CART_WINDOW_KIB - 1) // CART_WINDOW_KIB
+    return p1_kib, CART_WINDOW_KIB, banks
 
 
 class SerialLink:
@@ -847,10 +863,23 @@ class BenchWorker(threading.Thread):
                 else:
                     raise AtelierError(f"L’extrait de la banque {index} ne correspond pas à la RAM.")
 
-    def dump_cart(self, directory, p1_kib, p2_kib, bank_count):
+    def require_cart_dump(self):
         link = self.require_link()
         if "cartdump" not in link.commands or isinstance(link, DemoLink):
             raise AtelierError("Charge une ROM Brico68k qui inclut CartDump sur le BricoNeo.")
+        return link
+
+    def probe_cart(self):
+        link = self.require_cart_dump()
+        header = self.read_cart_block(link, CART_HEADER, 14, 0)
+        if header[:7] != b"NEO-GEO":
+            raise AtelierError("Signature NEO-GEO absente à $000100. Vérifie la cartouche ou saisis les tailles manuellement.")
+        ngh = int.from_bytes(header[8:10], "big")
+        program_bytes = int.from_bytes(header[10:14], "big")
+        self.emit("cart_header", ngh, program_bytes)
+
+    def dump_cart(self, directory, p1_kib, p2_kib, bank_count):
+        link = self.require_cart_dump()
         validate_dump_sizes(p1_kib, p2_kib, bank_count)
         p1_size, p2_size = p1_kib * 1024, p2_kib * 1024
         total = p1_size + p2_size * max(1, bank_count)
@@ -871,20 +900,26 @@ class BenchWorker(threading.Thread):
                 digest = hashlib.sha256()
                 with (stage / name).open("wb") as target:
                     for selector in selectors:
+                        bank_name = f"P2-bank{selector - 1:02d}.bin" if selector else None
+                        bank_output = (stage / bank_name).open("wb") if bank_name else nullcontext()
                         bank_digest = hashlib.sha256()
-                        for offset in range(0, size, CART_DUMP_BLOCK):
-                            if self.cancel.is_set():
-                                self.emit("message", "Dump arrêté. Le dossier temporaire a été supprimé.")
-                                return
-                            count = min(CART_DUMP_BLOCK, size - offset)
-                            block = self.read_cart_block(link, address + offset, count, selector)
-                            target.write(block)
-                            digest.update(block)
-                            bank_digest.update(block)
-                            transferred += count
-                            self.emit("progress", transferred, total)
-                        if selector:
+                        with bank_output as bank_target:
+                            for offset in range(0, size, CART_DUMP_BLOCK):
+                                if self.cancel.is_set():
+                                    self.emit("message", "Dump arrêté. Le dossier temporaire a été supprimé.")
+                                    return
+                                count = min(CART_DUMP_BLOCK, size - offset)
+                                block = self.read_cart_block(link, address + offset, count, selector)
+                                target.write(block)
+                                digest.update(block)
+                                if bank_target is not None:
+                                    bank_target.write(block)
+                                    bank_digest.update(block)
+                                transferred += count
+                                self.emit("progress", transferred, total)
+                        if bank_name:
                             fingerprint = bank_digest.hexdigest()
+                            digests.append((bank_name, fingerprint))
                             if fingerprint in seen_banks:
                                 self.log("app", f"P2 · banque {selector - 1} identique à la banque "
                                                 f"{seen_banks[fingerprint]} (les deux sont exportées).")
@@ -1090,6 +1125,7 @@ class Atelier:
         self.dump_p2 = tk.StringVar(value="1024")
         self.dump_banks = tk.StringVar(value="0")
         self.dump_status = tk.StringVar()
+        self.cart_header = tk.StringVar()
         self.colors = {"OK": MINT, "Échec": RED, "Erreur": RED, "Délai dépassé": RED,
                        "À vérifier": AMBER, "Armé": AMBER, "À observer": BLUE, "À écouter": BLUE}
         self.setup_styles()
@@ -1378,6 +1414,12 @@ class Atelier:
         box.pack(fill="both", expand=True)
         self.label(box, "Dump de la ROM programme", face=self.h2).pack(anchor="w", padx=16, pady=(14, 8))
         self.label(box, var=self.dump_status, color=MINT, face=self.small).pack(anchor="w", padx=16)
+        probe = self.panel(box, outlined=False)
+        probe.pack(fill="x", padx=16, pady=(10, 0))
+        self.probe_button = self.button(probe, "Lire l’en-tête", self.probe_cart)
+        self.probe_button.pack(side="left", anchor="n", padx=(0, 10))
+        self.label(probe, var=self.cart_header, color=MUTED, wraplength=500,
+                   justify="left").pack(side="left", anchor="w")
         fields = self.panel(box, WELL)
         fields.pack(fill="x", padx=16, pady=14)
         for row, (label, var, help_text) in enumerate((
@@ -1540,6 +1582,7 @@ class Atelier:
         self.upload_button.configure(state="normal" if can_upload else "disabled")
         self.list_banks_button.configure(state="normal" if ready and "listroms" in self.catalog else "disabled")
         dump_available = connected and self.port.device != "SIM" and "cartdump" in self.catalog
+        self.probe_button.configure(state="normal" if idle and dump_available else "disabled")
         self.dump_button.configure(state="normal" if idle and dump_available else "disabled")
         self.dump_status.set(f"{self.port.device} · CartDump disponible" if dump_available
                              else "Branche le BricoNeo et charge la ROM Brico68k avec CartDump.")
@@ -1587,6 +1630,8 @@ class Atelier:
                 self.set_session(*args)
             elif kind == "rom":
                 self.set_image(args[0])
+            elif kind == "cart_header":
+                self.set_cart_header(*args)
             elif kind == "banks":
                 for i, var in enumerate(self.bank_status):
                     var.set(bank_label(args[0].get(i)))
@@ -1651,6 +1696,8 @@ class Atelier:
             self.force_console.set(False)
             for item in self.bank_status:
                 item.set("—")
+        if changed or changed_catalog:
+            self.cart_header.set("")
         self.transfer_label()
         if changed or changed_catalog:
             self.populate_tests()
@@ -1725,6 +1772,24 @@ class Atelier:
             force = self.force_console.get() and "sendrompart" in self.catalog
             self.begin("Chargement de la ROM en RAM", self.worker.upload, self.image, force, operation="upload")
 
+    def probe_cart(self):
+        if self.begin("Lecture de l’en-tête cartouche", self.worker.probe_cart):
+            self.cart_header.set("")
+
+    def set_cart_header(self, ngh, program_bytes):
+        summary = f"NGH ${ngh:04X} · taille P déclarée ${program_bytes:08X}"
+        sizes = suggest_dump_sizes(program_bytes)
+        if sizes is None:
+            detail = "Saisis les tailles à partir du PCB ou de la référence de la cartouche."
+        else:
+            for field, value in zip((self.dump_p1, self.dump_p2, self.dump_banks), sizes):
+                field.set(str(value))
+            detail = "Tailles proposées à vérifier."
+            if sizes[2]:
+                detail += f" {sizes[2]} banques proposées pour un PCB à banking standard."
+        self.cart_header.set(f"{summary}\n{detail}")
+        self.status.set("En-tête de la cartouche lu.")
+
     def dump_cart(self):
         try:
             p1_kib, p2_kib, banks = (int(field.get()) for field in (self.dump_p1, self.dump_p2, self.dump_banks))
@@ -1738,8 +1803,8 @@ class Atelier:
             return
         if banks and not messagebox.askokcancel(
                 "Banking P2 standard",
-                "Utilise ce mode uniquement si la cartouche possède un sélecteur standard. "
-                "Le dump écrit au sélecteur P2 et remet la banque 0 après chaque bloc.",
+                f"Confirme que le PCB utilise un sélecteur standard pour lire {banks} banque(s) P2. "
+                "La lecture remet le sélecteur sur la banque 0 après chaque bloc.",
                 parent=self.root):
             return
         directory = filedialog.askdirectory(parent=self.root, title="Dossier de destination du dump")

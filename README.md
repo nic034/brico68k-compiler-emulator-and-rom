@@ -79,17 +79,23 @@ Click **Démo** or pass `--demo` to try the interface with simulated diagnostics
 
 ### Cartridge program ROM dump
 
-With the fork ROM loaded, open **Cartouche** and enter the P1 and P2 sizes in KiB for the
-inserted cartridge. Enter 0 to skip a window. With **Banques P2** set to 0, Atelier reads the
-currently mapped P2 window without touching the cartridge bank latch. For a known standard
-three-bit P2 latch, enter the number of banks (1–8) and use a 1,024 KiB P2 window. P2 banks
-are written in ascending order to `P2.bin`. The standard mode writes the selector at
-`$2FFFF1` and restores bank 0 after each block. Boards with a custom bank mapping need a
-board-specific reader or profile.
+With the fork ROM loaded, open **Cartouche** and click **Lire l’en-tête** to read the NGH
+and declared program size at `$000108–$00010D`. Atelier proposes P1 and P2 sizes in KiB
+and, above 2 MiB, the number of full P2 windows needed for a standard bank latch. The
+header can disagree with the actual board layout. Check the proposed values against the
+cartridge and edit the fields as needed. Enter 0 as a size to skip that window.
+
+With **Banques P2** set to 0, Atelier reads the currently mapped P2 window without
+writing to the cart. For a known standard P2 latch, enter the bank count (1–8), set P2
+to 1,024 KiB, and confirm the PCB type when starting the dump. `CartDump` writes the
+selector at `$2FFFF1` and restores bank 0 after each block. Custom bank mappings such
+as SMA and PVC require cartridge-specific support. [Standard bank switching](https://wiki.neogeodev.org/index.php/Bankswitching)
 
 The BricoNeo console COM port checks a CRC16 for each block. The completed folder contains
 `P1.bin` and/or `P2.bin` in 68000 byte order, including cartridge vectors in P1. Atelier logs
-the SHA-256 of each file and flags identical P2 banks while preserving them in the export.
+the SHA-256 of each file. With standard banking selected it also writes `P2-bank00.bin`,
+`P2-bank01.bin`, and so on, and concatenates the same banks in ascending order in `P2.bin`.
+Identical banks are flagged in the log and retained in both outputs.
 The exports are CPU-visible images. Exact chip sizes, ROM interleaving and bank mappings
 depend on the cartridge PCB.
 
