@@ -21,12 +21,13 @@ import time
 import urllib.error
 import urllib.request
 from collections import deque
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 
-APP_VERSION = "1.6"
+APP_VERSION = "1.7"
 PYSERIAL_VERSION = "3.5"
 GITHUB_REPO = "nic034/brico68k-compiler-emulator-and-rom"
 ROM_BYTES = 128 * 1024
@@ -48,7 +49,78 @@ FIRMWARE_ERROR = re.compile(
 ROM_READY = re.compile(r"(?im)^> Now send your file\s*$")
 CART_DUMP_FRAME = re.compile(r"CD1 ([0-9A-F]{8}) ([0-9A-F]{4}) ([0-9A-F]{4}) ([0-9A-F]+) ([0-9A-F]{4})")
 CART_DUMP_BLOCK = 1000
+CART_HEADER = 0x100
+CART_WINDOW_KIB = 1024
+CART_MAX_BANKS = 8
 P2_BASE = 0x200000
+P2_BYTES = CART_WINDOW_KIB * 1024
+PVC_TAIL = 0x2000
+CART_SAMPLE_OFFSETS = (0, 0x1200, 0x11800)
+
+
+@dataclass(frozen=True)
+class BankingProfile:
+    label: str
+    max_banks: int
+    sma_id: int = 0
+    prng_words: tuple = ()
+    command: str = "CartBank"
+
+    @property
+    def hidden_words(self):
+        return (0x2FE446, *self.prng_words) if self.sma_id else ()
+
+    def selector(self, bank):
+        if bank is None:
+            return 0
+        if self.command == "CartDump":
+            return bank + 1
+        if self.sma_id:
+            return self.sma_id << 8 | bank
+        return 0x8000 | bank << 1
+
+    def spans(self, bank, size):
+        """Ordered (CPU address, byte count, selector); None address means padding."""
+        selector = self.selector(bank)
+        if bank is None or self.command == "CartDump":
+            return ((P2_BASE, size, selector),)
+        if not self.sma_id:
+            return ((P2_BASE, size - PVC_TAIL, selector), (P2_BASE, PVC_TAIL, selector | 1))
+        spans = []
+        start = P2_BASE
+        for word in self.hidden_words:
+            spans.extend(((start, word - start, selector), (None, 2, selector)))
+            start = word + 2
+        spans.append((start, P2_BASE + size - start, selector))
+        return spans
+
+
+BANKING_PROFILES = (
+    BankingProfile("Standard / fenêtre visible", CART_MAX_BANKS, command="CartDump"),
+    BankingProfile("SMA · KOF ’99", 33, 1, (0x2FFFF8, 0x2FFFFA)),
+    BankingProfile("SMA · Garou (garou)", 53, 2, (0x2FFFCC, 0x2FFFF0)),
+    BankingProfile("SMA · Garou AES (garouh)", 55, 3, (0x2FFFCC, 0x2FFFF0)),
+    BankingProfile("SMA · Metal Slug 3 (mslug3)", 49, 4, (0x2FFFF8, 0x2FFFFA)),
+    BankingProfile("SMA · Metal Slug 3 (mslug3a)", 49, 5, (0x2FFFF8, 0x2FFFFA)),
+    BankingProfile("SMA · KOF 2000", 36, 6, (0x2FFFD8, 0x2FFFDA)),
+    BankingProfile("PVC · Metal Slug 5 / SVC Chaos", 7),
+    BankingProfile("PVC · KOF 2003", 8),
+)
+# Two SMA revisions of the same title share a register. Each test index sets
+# one selector bit that the other revision ignores (and thus leaves on bank 0).
+SMA_SCAN = {0x0251: ((1, 1),), 0x0253: ((2, 1), (3, 1)),
+            0x0256: ((4, 1), (5, 4)), 0x0257: ((6, 1),)}
+PVC_SCAN = {0x0268: 7, 0x0269: 7, 0x0271: 8}
+
+
+@dataclass(frozen=True)
+class CartScan:
+    ngh: int
+    program_bytes: int
+    profile_index: int
+    sampled_banks: int
+    distinct_samples: int
+    note: str
 
 
 class AtelierError(Exception):
@@ -364,13 +436,28 @@ def parse_cart_block(output, address, size, selector):
     return data
 
 
-def validate_dump_sizes(p1_kib, p2_kib, banks):
-    if not (0 <= p1_kib <= 1024 and 0 <= p2_kib <= 1024 and 0 <= banks <= 8):
-        raise AtelierError("Indique 0 à 1 024 Kio par fenêtre et 0 à 8 banques P2.")
+def validate_dump_sizes(p1_kib, p2_kib, banks, profile=BANKING_PROFILES[0]):
+    if not (0 <= p1_kib <= CART_WINDOW_KIB and 0 <= p2_kib <= CART_WINDOW_KIB):
+        raise AtelierError("Indique 0 à 1 024 Kio par fenêtre.")
+    first_bank_count = 0 if profile.command == "CartDump" else 1
+    if not first_bank_count <= banks <= profile.max_banks:
+        raise AtelierError(f"Ce profil accepte {first_bank_count} à {profile.max_banks} banques P2.")
     if not (p1_kib or p2_kib):
         raise AtelierError("Sélectionne au moins une ROM à dumper.")
-    if banks and p2_kib != 1024:
-        raise AtelierError("Le banking standard utilise des fenêtres P2 de 1 024 Kio.")
+    if banks and p2_kib != CART_WINDOW_KIB:
+        raise AtelierError("Un dump avec sélection de banque utilise des fenêtres P2 de 1 024 Kio.")
+
+
+def suggest_dump_sizes(program_bytes):
+    total_kib, extra_bytes = divmod(program_bytes, 1024)
+    if extra_bytes or not 1 <= total_kib <= CART_WINDOW_KIB * (1 + CART_MAX_BANKS):
+        return None
+    p1_kib = min(total_kib, CART_WINDOW_KIB)
+    p2_total = total_kib - p1_kib
+    if p2_total <= CART_WINDOW_KIB:
+        return p1_kib, p2_total, 0
+    banks = (p2_total + CART_WINDOW_KIB - 1) // CART_WINDOW_KIB
+    return p1_kib, CART_WINDOW_KIB, banks
 
 
 class SerialLink:
@@ -630,6 +717,7 @@ TESTS = {
     "testdecode": ("Système", "Décodage des adresses", "Vérifie les miroirs de la Work RAM, de la palette et des registres LSPC.", ""),
     "testwatchdog": ("Système", "Watchdog", "Le premier passage arme le test et provoque un reset. Relance le test pour lire le résultat.", ""),
     "carttest": ("Cartouche", "Bus P de la cartouche", "Contrôle le bus de la cartouche de jeu en lecture, sans écriture.", ""),
+    "cartbank": ("Cartouche", "Lecture d’une banque SMA ou PVC", "Sélectionne le profil du PCB et exporte ses fenêtres P2 depuis l’onglet Cartouche.", ""),
     "cartdiag": ("Cartouche", "Cartouche de diagnostic", "Écrit dans la SRAM d’une carte PROG de diagnostic compatible.", ""),
     "cardinfo": ("Cartouche", "Infos carte mémoire", "Lit la carte mémoire. P1 est le décalage en mots, P2 sélectionne l’espace (0 commun, 1 attributs).", "0 0"),
     "carddump": ("Cartouche", "Dump carte mémoire", "Lit 256 octets. P1 est un décalage multiple de $100, P2 sélectionne l’espace (0 ou 1).", "0 0"),
@@ -647,6 +735,7 @@ AUDIO = {"testaudio", "testfm", "playeyesnd", "testssg", "testsnd"}
 DANGEROUS = {
     "testbram": "TestBRAM efface les réglages et scores stockés dans la backup RAM du MVS.",
     "cartdiag": "CartDiag écrit dans la SRAM. Vérifie que la cartouche installée est une carte PROG de diagnostic compatible.",
+    "cartbank": "CartBank écrit au sélecteur. Vérifie le profil et la révision du PCB avant de continuer.",
     "write": "Write modifie la mémoire ou le registre 68000 à l’adresse indiquée.",
     "writeb": "WriteB modifie la mémoire ou le registre 68000 à l’adresse indiquée.",
     "setromw": "SetRomW remplace un mot de la ROM active en RAM.",
@@ -994,52 +1083,149 @@ class BenchWorker(threading.Thread):
                 else:
                     raise AtelierError(f"L’extrait de la banque {index} ne correspond pas à la RAM.")
 
-    def dump_cart(self, directory, p1_kib, p2_kib, bank_count):
+    def require_cart_dump(self):
         link = self.require_link()
         if "cartdump" not in link.commands or isinstance(link, DemoLink):
             raise AtelierError("Charge une ROM Brico68k qui inclut CartDump sur le BricoNeo.")
-        validate_dump_sizes(p1_kib, p2_kib, bank_count)
+        return link
+
+    def probe_cart(self):
+        link = self.require_cart_dump()
+        self.emit("cart_header", *self.read_cart_header(link))
+
+    def read_cart_header(self, link):
+        header = self.read_cart_block(link, CART_HEADER, 14, 0)
+        if header[:7] != b"NEO-GEO":
+            raise AtelierError("Signature NEO-GEO absente à $000100. Vérifie la cartouche ou saisis les tailles manuellement.")
+        return int.from_bytes(header[8:10], "big"), int.from_bytes(header[10:14], "big")
+
+    def sample_cart(self, link, base, selector=0, command="CartDump"):
+        return b"".join(self.read_cart_block(link, base + offset, 32, selector, command)
+                        for offset in CART_SAMPLE_OFFSETS)
+
+    def scan_cart(self):
+        link = self.require_cart_dump()
+        ngh, program_bytes = self.read_cart_header(link)
+        for label, base in (("P1", 0), ("P2 visible", P2_BASE)):
+            digest = hashlib.sha256(self.sample_cart(link, base)).hexdigest()
+            self.log("app", f"Scan {label} · SHA-256 des échantillons {digest}")
+        profile_index, note = self.identify_banking(link, ngh)
+        profile = BANKING_PROFILES[profile_index]
+        samples = {}
+        count = profile.max_banks if profile_index else 0
+        for bank in range(count):
+            if self.cancel.is_set():
+                break
+            selector = profile.selector(bank)
+            data = self.sample_cart(link, P2_BASE, selector, profile.command)
+            if not profile.sma_id:
+                data += self.read_cart_block(link, P2_BASE + PVC_TAIL - 32, 32, selector | 1, profile.command)
+            digest = hashlib.sha256(data).hexdigest()
+            previous = samples.setdefault(digest, bank)
+            label = f" · mêmes échantillons que la banque {previous}" if previous != bank else ""
+            self.log("app", f"Scan P2 · banque {bank:02d} · {digest[:16]}{label}")
+            self.emit("scan_progress", bank + 1, count)
+        if self.cancel.is_set():
+            self.emit("message", "Scan interrompu.")
+            return
+        self.emit("cart_scan", CartScan(ngh, program_bytes, profile_index, count, len(samples), note))
+
+    def identify_banking(self, link, ngh):
+        if "cartbank" not in link.commands:
+            return 0, "CartBank est requis pour sonder les banques SMA ou PVC."
+        if self.cancel.is_set():
+            return 0, ""
+        # This is the SMA ID word. It avoids probing PRNG addresses. The same CPU
+        # address is ordinary ROM on standard carts and RAM on PVC carts.
+        if self.read_cart_block(link, 0x2FE446, 2, 0) == b"\x9A\x37" and ngh in SMA_SCAN:
+            detected = []
+            for index, probe_bank in SMA_SCAN[ngh]:
+                profile = BANKING_PROFILES[index]
+                base = self.sample_cart(link, P2_BASE, profile.selector(0), profile.command)
+                probe = self.sample_cart(link, P2_BASE, profile.selector(probe_bank), profile.command)
+                if base != probe:
+                    detected.append(index)
+            if len(detected) == 1:
+                return detected[0], "Signature SMA et commutation vérifiées."
+            return 0, "Signature SMA présente. Sélectionne la révision du PCB manuellement."
+        if ngh in PVC_SCAN:
+            profile = BANKING_PROFILES[PVC_SCAN[ngh]]
+            base = self.sample_cart(link, P2_BASE, profile.selector(0), profile.command)
+            probe = self.sample_cart(link, P2_BASE, profile.selector(1), profile.command)
+            if base != probe:
+                return PVC_SCAN[ngh], "Profil PVC proposé d’après le NGH et la commutation observée."
+            return 0, "Le NGH correspond à un titre PVC. La commutation n’a pas été vérifiée."
+        return 0, "Fenêtre visible lue. Choisis le profil d’après le PCB pour sonder d’autres banques."
+
+    def dump_cart(self, directory, p1_kib, p2_kib, bank_count, profile=BANKING_PROFILES[0]):
+        link = self.require_cart_dump()
+        validate_dump_sizes(p1_kib, p2_kib, bank_count, profile)
+        if profile.command.lower() not in link.commands:
+            raise AtelierError("Charge la ROM Brico68k avec l’extension CartBank pour utiliser SMA ou PVC.")
         p1_size, p2_size = p1_kib * 1024, p2_kib * 1024
         total = p1_size + p2_size * max(1, bank_count)
         transferred = 0
         parent = Path(directory)
         sections = []
         if p1_size:
-            sections.append(("P1.bin", 0, p1_size, (0,)))
+            sections.append(("P1.bin", "CartDump", ((None, ((0, p1_size, 0),)),)))
         if p2_size:
-            sections.append(("P2.bin", P2_BASE, p2_size, range(1, bank_count + 1) if bank_count else (0,)))
+            banks = range(bank_count) if bank_count else (None,)
+            windows = tuple((bank, profile.spans(bank, p2_size)) for bank in banks)
+            sections.append((None if profile.sma_id else "P2.bin", profile.command, windows))
         digests = []
         seen_banks = {}
-        self.log("app", f"Dump P · {total // 1024} Kio par {link.port.device}")
+        bank_map = []
+        self.log("app", f"Dump P · {profile.label} · {total // 1024} Kio par {link.port.device}")
         with tempfile.TemporaryDirectory(prefix=".briconeo-", dir=parent) as pending:
             stage = Path(pending) / "dump"
             stage.mkdir()
-            for name, address, size, selectors in sections:
+            for name, command, windows in sections:
                 digest = hashlib.sha256()
-                with (stage / name).open("wb") as target:
-                    for selector in selectors:
+                aggregate = (stage / name).open("wb") if name else nullcontext()
+                with aggregate as target:
+                    for bank, spans in windows:
+                        bank_name = f"P2-bank{bank:02d}.bin" if bank is not None else None
+                        bank_output = (stage / bank_name).open("wb") if bank_name else nullcontext()
                         bank_digest = hashlib.sha256()
-                        for offset in range(0, size, CART_DUMP_BLOCK):
-                            if self.cancel.is_set():
-                                self.emit("message", "Dump arrêté. Le dossier temporaire a été supprimé.")
-                                return
-                            count = min(CART_DUMP_BLOCK, size - offset)
-                            block = self.read_cart_block(link, address + offset, count, selector)
-                            target.write(block)
-                            digest.update(block)
-                            bank_digest.update(block)
-                            transferred += count
-                            self.emit("progress", transferred, total)
-                        if selector:
+                        with bank_output as bank_target:
+                            for address, size, selector in spans:
+                                for offset in range(0, size, CART_DUMP_BLOCK):
+                                    if self.cancel.is_set():
+                                        self.emit("message", "Dump arrêté. Le dossier temporaire a été supprimé.")
+                                        return
+                                    count = min(CART_DUMP_BLOCK, size - offset)
+                                    block = (b"\xff" * count if address is None else
+                                             self.read_cart_block(link, address + offset, count, selector, command))
+                                    if target is not None:
+                                        target.write(block)
+                                        digest.update(block)
+                                    if bank_target is not None:
+                                        bank_target.write(block)
+                                        bank_digest.update(block)
+                                    transferred += count
+                                    self.emit("progress", transferred, total)
+                        if bank_name:
                             fingerprint = bank_digest.hexdigest()
+                            digests.append((bank_name, fingerprint))
                             if fingerprint in seen_banks:
-                                self.log("app", f"P2 · banque {selector - 1} identique à la banque "
+                                self.log("app", f"P2 · banque {bank} identique à la banque "
                                                 f"{seen_banks[fingerprint]} (les deux sont exportées).")
-                            seen_banks.setdefault(fingerprint, selector - 1)
-                digests.append((name, digest.hexdigest()))
+                            seen_banks.setdefault(fingerprint, bank)
+                            if profile.sma_id:
+                                bank_map.append({"bank": bank, "file": bank_name, "sha256": fingerprint})
+                if name:
+                    digests.append((name, digest.hexdigest()))
             if self.cancel.is_set():
                 self.emit("message", "Dump arrêté. Le dossier temporaire a été supprimé.")
                 return
+            if bank_map:
+                mapping = {"profile": profile.label, "sma_profile": profile.sma_id,
+                           "cpu_window_start": P2_BASE, "bank_bytes": P2_BYTES,
+                           "padded_cpu_word_addresses": list(profile.hidden_words), "padding_byte": 255,
+                           "banks": bank_map}
+                (stage / "P2-map.json").write_text(json.dumps(mapping, ensure_ascii=False, indent=2) + "\n",
+                                                   encoding="utf-8")
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
             suffix = Path(pending).name.removeprefix(".briconeo-")
             destination = parent / f"BricoNeo-{stamp}-{suffix}"
@@ -1049,8 +1235,8 @@ class BenchWorker(threading.Thread):
         self.log("app", f"Dump enregistré dans {destination}")
         self.emit("message", f"Dump terminé · {destination}")
 
-    def read_cart_block(self, link, address, count, selector):
-        line = f"CartDump ${address:06X} {count // 2} {selector}"
+    def read_cart_block(self, link, address, count, selector, command="CartDump"):
+        line = f"{command} ${address:06X} {count // 2} {selector}"
         for attempt in range(2):
             try:
                 result = link.command(line, quiet=True)
@@ -1237,6 +1423,7 @@ class Atelier:
         self.dump_p2 = tk.StringVar(value="1024")
         self.dump_banks = tk.StringVar(value="0")
         self.dump_status = tk.StringVar()
+        self.cart_header = tk.StringVar()
         self.colors = {"OK": MINT, "Échec": RED, "Erreur": RED, "Délai dépassé": RED,
                        "À vérifier": AMBER, "Armé": AMBER, "À observer": BLUE, "À écouter": BLUE}
         self.setup_styles()
@@ -1525,17 +1712,31 @@ class Atelier:
         box.pack(fill="both", expand=True)
         self.label(box, "Dump de la ROM programme", face=self.h2).pack(anchor="w", padx=16, pady=(14, 8))
         self.label(box, var=self.dump_status, color=MINT, face=self.small).pack(anchor="w", padx=16)
+        probe = self.panel(box, outlined=False)
+        probe.pack(fill="x", padx=16, pady=(10, 0))
+        self.probe_button = self.button(probe, "Lire l’en-tête", self.probe_cart)
+        self.probe_button.pack(side="left", anchor="n", padx=(0, 10))
+        self.scan_cart_button = self.button(probe, "Scanner P1/P2", self.scan_cart)
+        self.scan_cart_button.pack(side="left", anchor="n", padx=(0, 10))
+        self.label(probe, var=self.cart_header, color=MUTED, wraplength=500,
+                   justify="left").pack(side="left", anchor="w")
         fields = self.panel(box, WELL)
         fields.pack(fill="x", padx=16, pady=14)
+        self.label(fields, "Profil P2", face=self.bold, bg=WELL).grid(row=0, column=0, sticky="w", padx=12, pady=8)
+        self.profile_menu = ttk.Combobox(fields, values=[profile.label for profile in BANKING_PROFILES],
+                                         state="readonly", width=35, font=self.body)
+        self.profile_menu.grid(row=0, column=1, columnspan=2, sticky="w", padx=10, pady=8)
+        self.profile_menu.current(0)
+        self.profile_menu.bind("<<ComboboxSelected>>", self.select_banking_profile)
         for row, (label, var, help_text) in enumerate((
                 ("P1 (Kio)", self.dump_p1, "Fenêtre fixe · 0 pour ignorer P1"),
                 ("P2 (Kio)", self.dump_p2, "Fenêtre visible · 0 pour ignorer P2"),
-                ("Banques P2", self.dump_banks, "0 = banque visible, sans sélection · 1 à 8 = banking standard"))):
+                ("Banques P2", self.dump_banks, "0 = fenêtre visible en mode standard · 1 et plus = sélection de banques")), start=1):
             self.label(fields, label, face=self.bold, bg=WELL).grid(row=row, column=0, sticky="w", padx=12, pady=8)
             self.entry(fields, var, width=8).grid(row=row, column=1, sticky="w", padx=10, pady=8)
             self.label(fields, help_text, bg=WELL, color=MUTED, wraplength=410,
                        justify="left").grid(row=row, column=2, sticky="w", padx=12)
-        self.label(box, "Les tailles doivent correspondre à la cartouche. Le banking standard ramène P2 à la banque 0.",
+        self.label(box, "Choisis le profil d’après la révision du PCB. La lecture avec sélection revient à la banque 0 après chaque bloc.",
                    color=MUTED, wraplength=650, justify="left").pack(anchor="w", padx=16, pady=(0, 7))
         self.label(box, "C, S, M1 et V nécessitent un lecteur connecté à leurs bus sur la cartouche.",
                    color=MUTED, wraplength=650, justify="left").pack(anchor="w", padx=16, pady=(0, 14))
@@ -1687,6 +1888,13 @@ class Atelier:
         self.upload_button.configure(state="normal" if can_upload else "disabled")
         self.list_banks_button.configure(state="normal" if ready and "listroms" in self.catalog else "disabled")
         dump_available = connected and self.port.device != "SIM" and "cartdump" in self.catalog
+        has_mapper = dump_available and "cartbank" in self.catalog
+        if connected and not has_mapper and self.profile_menu.current() > 0:
+            self.profile_menu.current(0)
+            self.select_banking_profile()
+        self.profile_menu.configure(state="readonly" if idle and has_mapper else "disabled")
+        self.probe_button.configure(state="normal" if idle and dump_available else "disabled")
+        self.scan_cart_button.configure(state="normal" if idle and dump_available else "disabled")
         self.dump_button.configure(state="normal" if idle and dump_available else "disabled")
         self.dump_status.set(f"{self.port.device} · CartDump disponible" if dump_available
                              else "Branche le BricoNeo et charge la ROM Brico68k avec CartDump.")
@@ -1694,7 +1902,7 @@ class Atelier:
             button.configure(state="normal" if ready and (name in self.catalog or name == "?") else "disabled")
         self.send_button.configure(state="normal" if ready else "disabled")
         self.console_entry.configure(state="normal" if ready else "disabled")
-        self.stop_button.configure(state="normal" if self.busy and self.operation in ("sequence", "dump") else "disabled")
+        self.stop_button.configure(state="normal" if self.busy and self.operation in ("sequence", "dump", "cart_scan") else "disabled")
         self.board.itemconfigure("link", fill=AMBER if self.busy else (MINT if connected else EDGE))
         self.board.itemconfigure("rom", fill=MINT if any(cmd.extension for cmd in self.catalog.values()) else EDGE)
 
@@ -1707,9 +1915,9 @@ class Atelier:
         self.worker.cancel.clear()
         self.status.set(label + "…")
         self.progress.stop()
-        show_bytes = operation in ("upload", "dump")
-        self.progress.configure(value=0, mode="determinate" if show_bytes else "indeterminate")
-        if not show_bytes:
+        show_progress = operation in ("upload", "dump", "cart_scan")
+        self.progress.configure(value=0, mode="determinate" if show_progress else "indeterminate")
+        if not show_progress:
             self.progress.start(18)
         self.render_buttons()
         self.worker.jobs.put((work, args))
@@ -1734,6 +1942,15 @@ class Atelier:
                 self.set_session(*args)
             elif kind == "rom":
                 self.set_image(args[0])
+            elif kind == "cart_header":
+                self.set_cart_header(*args)
+            elif kind == "cart_scan":
+                self.set_cart_scan(args[0])
+            elif kind == "scan_progress":
+                done, total = args
+                self.progress.configure(value=100 * done / total)
+                if not self.worker.cancel.is_set():
+                    self.status.set(f"Scan P2 · {done} / {total} banques échantillonnées")
             elif kind == "banks":
                 for i, var in enumerate(self.bank_status):
                     var.set(bank_label(args[0].get(i)))
@@ -1798,6 +2015,8 @@ class Atelier:
             self.force_console.set(False)
             for item in self.bank_status:
                 item.set("—")
+        if changed or changed_catalog:
+            self.cart_header.set("")
         self.transfer_label()
         if changed or changed_catalog:
             self.populate_tests()
@@ -1872,27 +2091,72 @@ class Atelier:
             force = self.force_console.get() and "sendrompart" in self.catalog
             self.begin("Chargement de la ROM en RAM", self.worker.upload, self.image, force, operation="upload")
 
+    def probe_cart(self):
+        if self.begin("Lecture de l’en-tête cartouche", self.worker.probe_cart):
+            self.cart_header.set("")
+
+    def scan_cart(self):
+        if self.begin("Scan P1/P2 par le COM console", self.worker.scan_cart, operation="cart_scan"):
+            self.cart_header.set("")
+
+    def set_cart_scan(self, result):
+        self.profile_menu.current(0)
+        self.set_cart_header(result.ngh, result.program_bytes)
+        self.profile_menu.current(result.profile_index)
+        self.select_banking_profile()
+        detail = result.note
+        if result.sampled_banks:
+            detail += f" {result.sampled_banks} fenêtres P2 · {result.distinct_samples} signatures d’échantillons distinctes."
+        self.cart_header.set(f"NGH ${result.ngh:04X} · taille P déclarée ${result.program_bytes:08X}\n{detail}")
+        self.status.set("Scan terminé · résultats dans le journal série.")
+
+    def set_cart_header(self, ngh, program_bytes):
+        summary = f"NGH ${ngh:04X} · taille P déclarée ${program_bytes:08X}"
+        sizes = suggest_dump_sizes(program_bytes)
+        if self.profile_menu.current() > 0:
+            detail = "Nombre de banques défini par le profil PCB sélectionné."
+        elif sizes is None:
+            detail = "Saisis les tailles à partir du PCB ou de la référence de la cartouche."
+        else:
+            for field, value in zip((self.dump_p1, self.dump_p2, self.dump_banks), sizes):
+                field.set(str(value))
+            detail = "Tailles proposées à vérifier."
+            if sizes[2]:
+                detail += f" {sizes[2]} banques proposées pour un PCB à banking standard."
+        self.cart_header.set(f"{summary}\n{detail}")
+        self.status.set("En-tête de la cartouche lu.")
+
+    def select_banking_profile(self, _event=None):
+        profile = BANKING_PROFILES[self.profile_menu.current()]
+        if profile.command == "CartBank":
+            self.dump_p2.set(str(CART_WINDOW_KIB))
+            self.dump_banks.set(str(profile.max_banks))
+            self.status.set(f"{profile.label} · {profile.max_banks} fenêtres P2 documentées.")
+        else:
+            self.dump_banks.set("0")
+
     def dump_cart(self):
         try:
             p1_kib, p2_kib, banks = (int(field.get()) for field in (self.dump_p1, self.dump_p2, self.dump_banks))
         except ValueError:
             self.status.set("Indique les tailles et le nombre de banques en nombres entiers.")
             return
+        profile = BANKING_PROFILES[self.profile_menu.current()]
         try:
-            validate_dump_sizes(p1_kib, p2_kib, banks)
+            validate_dump_sizes(p1_kib, p2_kib, banks, profile)
         except AtelierError as exc:
             self.status.set(str(exc))
             return
         if banks and not messagebox.askokcancel(
-                "Banking P2 standard",
-                "Utilise ce mode uniquement si la cartouche possède un sélecteur standard. "
-                "Le dump écrit au sélecteur P2 et remet la banque 0 après chaque bloc.",
+                "Sélection de banques P2",
+                f"Confirme le profil {profile.label} pour les {banks} fenêtres P2 du PCB. "
+                "La lecture remet le sélecteur sur la banque 0 après chaque bloc.",
                 parent=self.root):
             return
         directory = filedialog.askdirectory(parent=self.root, title="Dossier de destination du dump")
         if directory:
             self.begin("Lecture de la cartouche", self.worker.dump_cart, directory, p1_kib, p2_kib,
-                       banks, operation="dump")
+                       banks, profile, operation="dump")
 
     def confirm(self, name, line):
         caution = DANGEROUS.get(name)
@@ -1945,7 +2209,7 @@ class Atelier:
             self.begin("Bilan rapide", self.worker.execute, plan, operation="sequence")
 
     def stop(self):
-        if self.busy and self.operation in ("sequence", "dump"):
+        if self.busy and self.operation in ("sequence", "dump", "cart_scan"):
             self.worker.cancel.set()
             self.status.set("Arrêt après la commande en cours…")
 

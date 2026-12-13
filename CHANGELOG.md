@@ -4,6 +4,13 @@ Newest first. Release notes used to be kept on Google Drive; they now live here 
 Upstream references stay the same unless stated: Aurelien34/Brico68k `52c1c92`,
 Aurelien34/Brico16Bits `5859d6b`.
 
+## 2026-12-13 - ROM 1.36-nic034-32 and Atelier 1.7
+
+- Added `CartBank` for six SMA revisions and PVC. Each block uses CRC16 and restores bank 0.
+- **Scanner P1/P2** proposes an SMA/PVC profile when the title and observed bank changes agree.
+- Atelier exports separate SMA windows and a map of the chip register words filled with `$FF`.
+- PVC exports include the last 8 KiB of each logical bank through a second ROM mapping.
+
 ## 2026-12-13 - Atelier 1.6
 
 - Identifies BricoNeo Console and Data ports on Windows when usbser only provides generic names.
@@ -14,6 +21,9 @@ Aurelien34/Brico16Bits `5859d6b`.
 
 - Atelier installs pySerial automatically on the first port scan when needed. The GUI remains
   responsive during installation, and `--demo` starts offline without downloading pySerial.
+- **Cartouche** reads the game header over COM and proposes editable P1 and P2 sizes.
+- Standard banking exports each P2 window separately and keeps the combined `P2.bin`.
+- Verified serial framing, block retry, bank aliases and banked export cancellation in the emulator bench.
 
 ## 2026-12-13 - ROM 1.36-nic034-31 and Atelier 1.4
 
