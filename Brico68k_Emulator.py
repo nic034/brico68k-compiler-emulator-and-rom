@@ -4218,7 +4218,7 @@ TESTS = {
     "CartTest": _t("Cartridge", varies="depends on the cartridge: insert the same game set in the emulator "
                                        "(Cartridge tab) to compare"),
     "CartDiag": _t("Cartridge"),
-    **{n: _t("Tools") for n in ("Version", "Echo", "Read", "Write", "WriteB", "Dump", "Color")},
+    **{n: _t("Tools") for n in ("Version", "Echo", "Read", "Write", "WriteB", "Dump", "CartDump", "Color")},
 }
 CATEGORIES = []                       # [(group, [names])] in TESTS order, "Tools" last
 for _n, _s in TESTS.items():

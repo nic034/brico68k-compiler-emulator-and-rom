@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 import Brico68k_Emulator as emu
+from BricoNeo_Atelier import AtelierError, BenchWorker, Port, parse_cart_block
 
 ROM = (ROOT / "rom" / "ROM.BIO").read_bytes()
 
@@ -100,12 +101,73 @@ def test_trace_v2():
 
 def test_extension_descriptions():
     exts = emu.parse_extensions(ROM)
-    assert len(exts) == 36
+    assert len(exts) == 37
     assert all(not desc.startswith(("NI - ", "BZ - ", "Nic034 - ")) for _, _, _, desc in exts)
     help_output = emu.help_text(emu.Host(emu.Core(), ROM))
     assert "TestVectors => Vector table switch, system ROM / cartridge (REG_SWPBIOS / REG_SWPROM). No WRAM." in help_output
     assert "Echo => Returns P1. No WRAM." in help_output
-    print("Extension list: 36 plain descriptions")
+    print("Extension list: 37 plain descriptions")
+
+
+def test_cart_dump(core_path=None):
+    core = emu.Core(core_path)
+    core.load(ROM)
+    cart = emu.make_cart("test")
+    core.load_cart(cart)
+    core.power_on()
+    core.lib.neo_run_frame()
+    host = emu.Host(core, ROM)
+    mib = 1 << 20
+    for address, count, bank, offset in (
+            (0, 500, 0, 0), (0x7E, 1, 0, 0x7E), (0, 1, 0, 0),
+            (0xFFFFE, 1, 0, 0xFFFFE), (0x200000, 500, 0, mib),
+            (0x200000, 500, 1, mib), (0x200000, 500, 2, 2 * mib),
+            (0x2FFFFE, 1, 2, 3 * mib - 2)):
+        status, result, _ = host.run_blocking(f"CartDump ${address:06X} {count} {bank}")
+        assert status == "eot" and core.lib.neo_cart_bank() == 0
+        assert parse_cart_block(result, address, count * 2, bank) == cart.data[offset:offset + 2 * count]
+        assert core.lib.neo_peek16(6) == int.from_bytes(ROM[6:8], "big")
+    for args in ("0 0 0", "0 501 0", "0 1 1", "3 1 0", "$100000 1 0",
+                 "$FFFFFE 1 0", "$FFFFE 2 0", "$2FFFFE 2 1", "$200000 1 9"):
+        writes = core.lib.neo_cart_writes()
+        status, result, _ = host.run_blocking(f"CartDump {args}")
+        assert status == "eot" and result.startswith("ERROR: CartDump"), (args, status, result)
+        assert core.lib.neo_cart_writes() == writes
+
+    class TestLink:
+        commands = {"cartdump": True}
+        port = Port("TEST", "console", "Test")
+        corrupt_once = True
+
+        def command(self, line, *, quiet):
+            assert quiet
+            status, result, _ = host.run_blocking(line)
+            assert status == "eot"
+            if self.corrupt_once:
+                self.corrupt_once = False
+                head, checksum = result.strip().rsplit(" ", 1)
+                return f"{head} {int(checksum, 16) ^ 1:04X}"
+            return result
+
+    worker = BenchWorker()
+    worker.link = TestLink()
+    with tempfile.TemporaryDirectory() as path:
+        worker.dump_cart(path, 1, 1, 0)
+        output, = Path(path).iterdir()
+        assert (output / "P1.bin").read_bytes() == cart.data[:1024]
+        assert (output / "P2.bin").read_bytes() == cart.data[mib:mib + 1024]
+        assert any("Relance du bloc" in str(item) for item in tuple(worker.events.queue))
+    with tempfile.TemporaryDirectory() as path:
+        worker.cancel.set()
+        worker.dump_cart(path, 1, 1, 0)
+        assert not list(Path(path).iterdir())
+    try:
+        parse_cart_block("CD1 00000000 0000 0001 0000 0000", 0, 2, 0)
+    except AtelierError:
+        pass
+    else:
+        raise AssertionError("CartDump accepted a wrong CRC16")
+    print(f"{core.kind}: P1 vectors, P2 banks, bounds, CRC retry, export and cancellation verified")
 
 
 def test_plans():
@@ -144,7 +206,9 @@ if __name__ == "__main__":
     test_host_reset(None)
     if len(sys.argv) > 1:
         test_host_reset(sys.argv[1])
+        test_cart_dump(sys.argv[1])
     test_trace_v2()
     test_extension_descriptions()
+    test_cart_dump()
     test_plans()
     test_sprite_pairing()

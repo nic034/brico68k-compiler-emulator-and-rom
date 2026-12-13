@@ -4,6 +4,13 @@ Newest first. Release notes used to be kept on Google Drive; they now live here 
 Upstream references stay the same unless stated: Aurelien34/Brico68k `52c1c92`,
 Aurelien34/Brico16Bits `5859d6b`.
 
+## 2026-12-13 - ROM 1.36-nic034-31 and Atelier 1.4
+
+- Added `CartDump` for the CPU-visible P1 and P2 ROM windows. It reads the cartridge vectors and
+  supports explicit selection of standard P2 banks. Every block includes a CRC16.
+- Added the **Cartouche** tab for COM export with progress, cancellation and SHA-256 reporting.
+- The emulator lists CartDump under Tools and tests vector reads, banking, range validation and file export.
+
 ## 2026-12-11 - ROM 1.36-nic034-30
 
 - Restored plain descriptions for all 36 extensions in the BricoNeo command list and in the

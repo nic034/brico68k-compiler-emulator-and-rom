@@ -91,7 +91,7 @@ pump(1.5)
 ext_rows = [i for g in tree.get_children() for i in tree.get_children(g)]
 groups = [tree.item(g, "text") for g in tree.get_children()]
 check("auto power on", st["core"] is not None and st["running"])
-check("36 extensions in the sidebar", len(ext_rows) == 36, str(len(ext_rows)))
+check("37 extensions in the sidebar", len(ext_rows) == 37, str(len(ext_rows)))
 check("CardInfo and CardDump are grouped with inputs", tree.parent("CardInfo") == "cat_Inputs and system"
       and tree.parent("CardDump") == "cat_Inputs and system")
 check("grouped by category", groups == ["Overview", "Memory", "Video", "Sound", "Inputs and system", "Cartridge", "Tools"], str(groups))
@@ -190,7 +190,7 @@ check("WRAM byte write keeps the other byte", "0x0056" in console()[-40:], conso
 
 # built-ins, errors, history
 b["send"]("Help"); pump(0.2)
-check("Help lists the extensions", "36 extensions in this ROM" in console())
+check("Help lists the extensions", "37 extensions in this ROM" in console())
 b["send"]("Nope"); pump(0.2)
 check("unknown command message", "Unknown command: Nope" in console())
 b["cmd"].set(""); b["history"](-1)

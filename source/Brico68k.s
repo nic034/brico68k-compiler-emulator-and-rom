@@ -123,6 +123,7 @@ EXTENSIONS_TABLE:
 	DECLARE_EXTENSION EXT_STRESS_RAM,		BRICO_EXT_OUTPUT_TYPE_STRING,	"StressRam",		"WRAM, palette RAM (2 banks), VRAM ($8600-$86FF skipped): random pattern, new seed each pass, ~1 s a pass. No WRAM (under test)."
 	DECLARE_EXTENSION EXT_TEST_BUS,			BRICO_EXT_OUTPUT_TYPE_STRING,	"TestBus",			"BIOS socket 68000 -> BricoNeo: CRC32 of each 32 KB of the image (A1-A16, D0-D15), names A15/A16 if a quarter reads as another. No WRAM."
 	DECLARE_EXTENSION EXT_CART_TEST,		BRICO_EXT_OUTPUT_TYPE_STRING,	"CartTest",			"Game cartridge P bus, read only: P1 security code names stuck/open lines, P2 activity (P1=1 forces it). Never writes. No WRAM."
+	DECLARE_EXTENSION EXT_CART_DUMP, BRICO_EXT_OUTPUT_TYPE_STRING, "CartDump", "P ROM hex + CRC16. P1 even CPU address, P2 1..500 words, P3 0=current or 1..8=standard bank 0..7. No WRAM."
 	DECLARE_EXTENSION EXT_CART_DIAG,		BRICO_EXT_OUTPUT_TYPE_STRING,	"CartDiag",			"p-bus test (diag cart), github.com/jwestfall69/neogeo-diag-aes-prog. WRITES the SRAM: /ROMOE, /PORTOE, D0-D15, lanes, A1-A19. No WRAM."
 	DECLARE_EXTENSION EXT_TEST_VECTORS,	BRICO_EXT_OUTPUT_TYPE_STRING,	"TestVectors",		"Vector table switch, system ROM / cartridge (REG_SWPBIOS / REG_SWPROM). No WRAM."
 	DECLARE_EXTENSION EXT_TEST_GFX,			BRICO_EXT_OUTPUT_TYPE_STRING,	"TestGfx",			"Screen: fix tiles, sprites (flips, 8x4, H/V shrink), cartridge tiles from P1. P2=1: whole screen by rows, P2=N: by columns of N tiles. P3: blank fix tile ($20). No WRAM."

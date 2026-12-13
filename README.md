@@ -13,7 +13,7 @@ Brico16Bits code expects (see "How the ROM must talk to the BricoNeo" below).
 |---|---|
 | `Brico68k_Compiler.py` | Brico68k Compiler 1.8 (Python 3.8+, standard library only, Tk window) |
 | `Brico68k_Emulator.py` | Brico68k Emulator 1.31: AES diagnostics, virtual cartridges, memory card profiles and a TRACE v2 debugger |
-| [`BricoNeo_Atelier.py`](BricoNeo_Atelier.py) | Pixel-art desktop interface for BricoNeo serial diagnostics, ROM uploads and flash banks |
+| [`BricoNeo_Atelier.py`](BricoNeo_Atelier.py) | Pixel-art desktop interface for BricoNeo serial diagnostics, ROM uploads, flash banks and cartridge P ROM dumps |
 | `rom/ROM.BIO` | Ready-to-use ROM, 128 KB, loaded whole by the BricoNeo: the code, each 32 KB quarter padded with its own byte, and the TestBus CRC table filled by Brico68k Compiler (SHA-256 in `rom/ROM.BIO.sha256`) |
 | `brico16bits/` | Optional Brico16Bits patch (EXCPT: 68000 exception reports). Syntax-checked only, not built for the Pico, not run |
 | `source/` | Firmware source used to build that ROM (vasm Motorola syntax) |
@@ -75,7 +75,32 @@ py BricoNeo_Atelier.py
    or the console's `SendROMPart` command. Use **Écrire en flash** to save the active image to one of
    the four flash banks. The BricoNeo loads bank 0 at startup.
 
-Click **Démo** or pass `--demo` to try the interface with simulated responses.
+Click **Démo** or pass `--demo` to try the interface with simulated diagnostics.
+
+### Cartridge program ROM dump
+
+With the fork ROM loaded, open **Cartouche** and enter the P1 and P2 sizes in KiB for the
+inserted cartridge. Enter 0 to skip a window. With **Banques P2** set to 0, Atelier reads the
+currently mapped P2 window without touching the cartridge bank latch. For a known standard
+three-bit P2 latch, enter the number of banks (1–8) and use a 1,024 KiB P2 window. P2 banks
+are written in ascending order to `P2.bin`. The standard mode writes the selector at
+`$2FFFF1` and restores bank 0 after each block. Boards with a custom bank mapping need a
+board-specific reader or profile.
+
+The BricoNeo console COM port checks a CRC16 for each block. The completed folder contains
+`P1.bin` and/or `P2.bin` in 68000 byte order, including cartridge vectors in P1. Atelier logs
+the SHA-256 of each file and flags identical P2 banks while preserving them in the export.
+The exports are CPU-visible images. Exact chip sizes, ROM interleaving and bank mappings
+depend on the cartridge PCB.
+
+`CartDump $200000 16 0` reads 16 words from the visible P2 window in the serial console or
+emulator. The response is `CD1 ADDRESS SELECTOR COUNT DATA CRC16` in hexadecimal.
+
+PC-2-NEO on UniBIOS uses the player 2 port and its USB or parallel adapter. Atelier uses the
+BricoNeo COM port. C and S graphics, M1 sound program and V samples are on dedicated cartridge
+buses. Reading those as ROM dumps requires access to the CHA and PROG buses.
+[PC-2-NEO documentation](http://unibios.free.fr/pc2neo.html)
+· [AES cartridge pinout](https://wiki.neogeodev.org/index.php/AES_cartridge_pinout)
 
 ## Brico68k Emulator
 
@@ -283,7 +308,7 @@ its track, or the other parts on that bus: the message cannot tell which.
 **Space first.** The code uses the whole 128 KB image the BricoNeo serves
 (Brico16Bits `FLASH_IMAGE_SIZE`; Aurelien confirmed the 128 KB limit). It must end before `$1FF00`:
 `$1FF00` and `$1FF02` are the BricoNeo output ports (a read there is an EOT / arms an output word).
-With the 36 extensions of 1.36-nic034-30, **87,226 bytes are free**. Brico68k Compiler prints the
+With the 37 extensions of 1.36-nic034-31, **86,692 bytes are free**. Brico68k Compiler prints the
 free space after each build. Calls between files are absolute (`JsrA6`, `PrintText`, `jmp
 EOT_AND_WAIT`...): a PC-relative jump only reaches +/-32 KB, and vlink stops with "doesn't fit
 into 16 bits" if one is too far. `source/Brico68k.ld` puts the header, the print and screen
@@ -427,7 +452,7 @@ With `CORE=python` or `CORE=emulator/build/libneocore_test.so` the check adds 10
 buttons, memory card states), which the AES model never reaches otherwise. With the Python core
 the check takes much longer than with the C core.
 
-## ROM contents: 36 extensions
+## ROM contents: 37 extensions
 
 Commands are typed on the Brico16Bits console; any command is repeated with `*Command` (the
 BricoNeo's loop mode), so no test has a loop option of its own. "No WRAM" means the test never relies on
@@ -459,7 +484,8 @@ The BricoNeo `?` list and the emulator's `Help` show each command name and its d
 | **TestVectors** | yes | Vector table switch `$000000-$00007F`, system ROM / cartridge (`REG_SWPBIOS`, `REG_SWPROM`): compares the 32 vectors with `$C00000` in both positions and back. Read only |
 | **TestBus** | yes | BIOS socket, 68000 -> BricoNeo: CRC-32 of each 32 KB quarter of the image (table written by Brico68k Compiler), A15 / A16 probes; checked at boot too, 16 screen bands on an A15 / A16 fault (see below) |
 | **CartTest** | yes | Game cartridge P bus D0-D15, read only (never writes): P1 by the security code (names stuck / open lines), P2 activity |
-| **Version** | yes | The fork version (`1.36-nic034-30`), the upstream base and the source. Also in the `?` list |
+| **CartDump** | yes | Cartridge program ROM P1 (`$000000–$0FFFFF`) and P2 (`$200000–$2FFFFF`), CRC16 and optional standard P2 bank selection |
+| **Version** | yes | The fork version (`1.36-nic034-31`), the upstream base and the source. Also in the `?` list |
 | **TestGfxRom** | yes | The game's graphics ROMs through the cartridge port: one row per C ROM chip pair, one column per tile address bit (base tile, then bit 0-15 flipped), the S ROM tile bits 0-11 below, colours coded per bit plane. No pass / fail (the 68000 cannot read the C, S or V ROMs): compare the TV with the emulator's picture of the same game set (`--cart SET --run TestGfxRom --png ref.png`). P1 tile bits per pair (16 = 4 MB chips), P2 pairs (8), P3 blank fix tile. **Picture mode**: `TestGfxRom $10E000` after the console script of `tools/gfxrom_scan.py` (see below): one band per chip pair, pictures of the game in a palette of its P ROM |
 | **TestGfxAuto** | yes | Scrolls through the game's C ROMs until the BricoNeo sends another command: pages of 20 columns of 14 consecutive tiles, 1 s each, 20 pages per chip pair, pair after pair, again and again. Fixed ramp palette (the 68000 cannot find the game's palettes reliably). No PC needed; empty or colourless pages = that chip pair. P1 tile bits per pair (16), P2 pairs (8), P3 blank fix tile |
 | **TestSnd** | yes | The game's M1 / V ROMs through its own sound driver: Z80 commands P1 to P2 (default `$20-$2F`), P3 tenths of a second each (up to 600: a whole piece of music), after the EOT, then again (driver reset `$03` between rounds) until another command; listen (a sound silent, cut or noisy: its V ROM area). A new command stops it. Not heard in the emulator |
@@ -469,7 +495,7 @@ The BricoNeo `?` list and the emulator's `Help` show each command name and its d
 
 Bold entries are new in this repository.
 
-The code ends before `$1FF00` (fork 1.36-nic034-30, 128 KB image, no NeoDiag flag `$0004`).
+The code ends before `$1FF00` (fork 1.36-nic034-31, 128 KB image, no NeoDiag flag `$0004`).
 
 **TestBus** (the image has no NeoDiag copies of the first 32 KB to read A15 / A16 from):
 - **at boot** (`busCheck`, 4 reads, < 1 ms): Brico68k Compiler stores, for one offset where the
@@ -734,14 +760,14 @@ Physical validation of the debugger on AES/MVS is pending.
 |---|---|
 | Brico16Bits host firmware | [Aurelien34/Brico16Bits v1.11](https://github.com/Aurelien34/Brico16Bits/releases/tag/v1.11) (`3378382`). Debugger v2 first shipped in v1.6 (`bf426f9`). Output ports `$1FF00` / `$1FF02` and the 128 KB image are unchanged. The optional `brico16bits/` patch improves exception reports. |
 | Brico68k upstream | [Aurelien34/Brico68k v1.36](https://github.com/Aurelien34/Brico68k/releases/tag/v1.36) (`3ecc7ab`), source of the TRACE v2 handler and protocol constants. |
-| This ROM | fork version **1.36-nic034-30** (also shown by the `Version` command), header version **1.36**, 36 extensions, flags `$0003`, SHA-256 `6be399424e482637d4e1d0704ce1a310c87681a850d39bd7c613a767cc6ec1fa` |
+| This ROM | fork version **1.36-nic034-31** (also shown by the `Version` command), header version **1.36**, 37 extensions, flags `$0003`, SHA-256 `022dc09d650184cb4c0a7cad78f43b678c093cd48c410566feb9a5b383450bcc` |
 | vasm / vlink | vasm 1.9d (Volker Barthelmann, Frank Wille), vlink 0.17a (Frank Wille), built from source with zig 0.17.0 |
 | Emulation | MAME 0.264, drivers `aes` and `neogeo` (MVS) |
 
 **Releases**: the [GitHub releases](https://github.com/nic034/brico68k-compiler-emulator-and-rom/releases)
 carry `ROM.BIO`, its SHA-256, `Brico68k_Compiler.py` and `Brico68k_Emulator.py`, with the
 `CHANGELOG.md` section of that version as notes. They are published by `.github/workflows/release.yml`:
-push a tag named like the fork version (`git tag 1.36-nic034-30 && git push origin 1.36-nic034-30`)
+push a tag named like the fork version (`git tag 1.36-nic034-31 && git push origin 1.36-nic034-31`)
 or run **Actions > Release > Run workflow**. It publishes nothing unless the ROM rebuilt from
 `source/` is byte-identical to `rom/ROM.BIO`, the packaged emulator matches its sources, the card
 tests pass and the tag equals `FORK_VERSION`.
