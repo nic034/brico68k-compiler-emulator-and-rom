@@ -87,6 +87,11 @@ Click **Démo** or pass `--demo` to try the interface with simulated diagnostics
 
 ### Cartridge program ROM dump
 
+In **Cartouche**, **Dumper la cartouche** becomes available when the connected console
+advertises `CartDump`. Atelier refreshes the command list when the firmware reports a ROM
+loaded over USB storage or COM Data. If the button stays disabled, click **Actualiser les
+commandes** and check **ROM active** at the top of the window.
+
 With the fork ROM loaded, open **Cartouche** and click **Lire l’en-tête** to read the NGH
 and declared program size at `$000108–$00010D`. Atelier proposes P1 and P2 sizes in KiB
 and, above 2 MiB, the number of full P2 windows needed for a standard bank latch. The

@@ -7,8 +7,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
 import BricoNeo_Atelier as atelier
+from Brico68k_Emulator import parse_extensions
 
 
 PROMPT = b"\x1b[38;5;13m> \x1b[38;5;7m"
@@ -17,6 +19,8 @@ BANNER = (b"\x1b[2J\x1b[H\r\nWelcome to BricoNeo v1.11 - Compiled 2026/12/08 17:
 CATALOG = (b"Available commands:\r\n"
            b"- SendROMPart bytes => Load ROM\r\n- ListRoms => Inspect ROM banks\r\n- ReadWords => Read buffer\r\n"
            b"Extensions:\r\n- Echo => Returns P1.\r\n- Version => Fork version 1.36-nic034-30: Nic034 fork.\r\n")
+CART_CATALOG = (CATALOG.replace(b"nic034-30", b"nic034-32") +
+                b"- CartDump P1 P2 P3 => Read the P ROM\r\n- CartBank P1 P2 P3 => Read a mapped P2 window\r\n")
 
 
 class Console:
@@ -54,6 +58,9 @@ class Console:
         self.writes.append(data)
         self.chunks.extend(self.responses[data])
         return len(data)
+
+    def close(self):
+        pass
 
 
 class AtelierSerialTest(unittest.TestCase):
@@ -107,6 +114,67 @@ class AtelierSerialTest(unittest.TestCase):
         self.assertEqual(link.firmware, "BricoNeo")
         self.assertEqual(link.rom, "Brico68k 1.36-nic034-30")
         self.assertEqual(console.writes, [b"?\r"])
+
+    def test_external_rom_load_publishes_new_cartridge_commands(self):
+        for transport in (b"mass storage", b"data port"):
+            with self.subTest(transport=transport):
+                console = Console([BANNER, CATALOG, PROMPT], responses={b"?\r": [b"?\r\n", CART_CATALOG, PROMPT]})
+                link = self.attach(console)
+                link.connect()
+                self.assertNotIn("cartdump", link.commands)
+                console.chunks.extend([b"\r\nROM received on ", transport + b": 131072 bytes, byteswapped\r\n", PROMPT])
+                worker = atelier.BenchWorker()
+                worker.link = link
+                worker.start()
+                try:
+                    kind, args = worker.events.get(timeout=3)
+                    self.assertEqual(kind, "session")
+                    self.assertEqual(args[2], "Brico68k 1.36-nic034-32")
+                    self.assertTrue({"cartdump", "cartbank"} <= args[4].keys())
+                    self.assertEqual(console.writes, [b"?\r"])
+                    self.assertFalse(link.catalog_stale)
+                finally:
+                    worker.jobs.put((None, ()))
+                    worker.join(timeout=3)
+
+    def test_load_notice_in_reply_and_manual_refresh_clear_previous_rom(self):
+        without_extensions = CATALOG.split(b"Extensions:", 1)[0]
+        console = Console([BANNER, CART_CATALOG, PROMPT], responses={
+            b"Echo 123\r": [b"Echo 123\r\n0x007b\r\nROM received on mass storage: 131072 bytes\r\n", PROMPT],
+            b"?\r": [b"?\r\n", without_extensions, PROMPT],
+        })
+        link = self.attach(console)
+        link.connect()
+        self.assertEqual(link.rom, "Brico68k 1.36-nic034-32")
+        self.assertFalse(link.idle())
+        link.command("Echo 123")
+        self.assertTrue(link.idle())
+        link.refresh()
+        self.assertFalse(link.idle())
+        self.assertNotIn("cartdump", link.commands)
+        self.assertEqual(link.rom, "")
+
+    def test_fragmented_full_rom_catalog_after_prompt_redraw(self):
+        rom = atelier.local_rom(ROOT / "rom" / "ROM.BIO")
+        raw_catalog = (CATALOG.split(b"Extensions:", 1)[0] +
+                       b"\x1b[38;5;14mExtensions\x1b[38;5;7m:\r\n")
+        for name, _, _, description in parse_extensions(rom.data):
+            line = f"\x1b[38;5;12m- {name}\x1b[38;5;7m => {description}\r\n"
+            raw_catalog += line.encode("ascii")
+        chunks = [raw_catalog[i:i + 127] for i in range(0, len(raw_catalog), 127)]
+        console = Console([BANNER, CATALOG, PROMPT], responses={
+            b"?\r": [b"?\r\nROM received on mass storage: 131072 bytes\r\n", PROMPT,
+                      b"?\r\n", *chunks, PROMPT],
+        })
+        link = self.attach(console)
+        link.connect()
+        self.assertNotIn("cartdump", link.commands)
+        commands = link.refresh()
+        self.assertEqual(set(rom.extensions), {key for key, cmd in commands.items() if cmd.extension})
+        self.assertEqual(link.rom, rom.version)
+        self.assertEqual(commands["cartdump"].parameters, "")
+        self.assertIn("CRC16", commands["cartdump"].description)
+        self.assertEqual(commands["cartbank"].name, "CartBank")
 
     def test_missed_banner_rejects_foreign_catalog(self):
         console = Console([PROMPT], responses={b"?\r": [b"?\r\n- Help => Commands\r\n", PROMPT]})

@@ -4,6 +4,12 @@ Newest first. Release notes used to be kept on Google Drive; they now live here 
 Upstream references stay the same unless stated: Aurelien34/Brico68k `52c1c92`,
 Aurelien34/Brico16Bits `5859d6b`.
 
+## 2026-12-13 - Atelier 1.8
+
+- Refreshes the active ROM command list after a load announced by the USB drive or COM Data.
+- Waits for the command list when the firmware redraws its prompt during an update.
+- **Cartouche** offers a manual refresh and explains when the console has no `CartDump` command.
+
 ## 2026-12-13 - ROM 1.36-nic034-32 and Atelier 1.7
 
 - Added `CartBank` for six SMA revisions and PVC. Each block uses CRC16 and restores bank 0.

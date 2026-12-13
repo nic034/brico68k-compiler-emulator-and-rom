@@ -27,7 +27,7 @@ from datetime import datetime
 from pathlib import Path
 
 
-APP_VERSION = "1.7"
+APP_VERSION = "1.8"
 PYSERIAL_VERSION = "3.5"
 GITHUB_REPO = "nic034/brico68k-compiler-emulator-and-rom"
 ROM_BYTES = 128 * 1024
@@ -39,6 +39,7 @@ WELCOME = re.compile(r"(?im)^[ \t]*Welcome to BricoNeo\b([^\n]*)")
 REMOTE_KEYBOARD = re.compile(r"(?im)^Remote keyboard mode\. Keys")
 FORK_ROM_VERSION = re.compile(r"\bfork version\s+(\d+\.\d+(?:[.-][a-z0-9]+)*)\b", re.I)
 ROM_ACK = re.compile(rb"(?:^|[\r\n])(OK|ERROR) ([^\r\n]*)[\r\n]")
+ROM_LOAD_NOTICE = re.compile(r"(?im)^[ \t]*ROM received on (?:data port|mass storage):[ \t]*\d+ bytes\b")
 NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 NUMBER = re.compile(r"(?:-?[0-9]+|(?:\$|0x)[0-9a-fA-F]+)")
 CATALOG_LINE = re.compile(r"^\s*-\s+([A-Za-z][A-Za-z0-9_]*|;)(.*)$")
@@ -473,6 +474,7 @@ class SerialLink:
         self.serial = ""
         self.rom = ""
         self.idle_buffer = bytearray()
+        self.catalog_stale = False
 
     @staticmethod
     def _open(device):
@@ -509,14 +511,14 @@ class SerialLink:
         match = re.search(r"(?im)^SN:[ \t]*([^\n]+)", banner)
         self.serial = match[1].strip() if match else self.port.serial
         match = re.search(r"(?im)^Found BricoNeo ROM version\s+(\d+\.\d+)", banner)
-        self.rom = match[1] if match else ""
+        boot_version = match[1] if match else ""
         if banner:
             self.log("usb", banner)
         commands = parse_catalog(banner) if welcome else {}
         if commands:
-            self.set_catalog(commands)
+            self.set_catalog(commands, boot_version)
         else:
-            commands = self.refresh()
+            commands = self.refresh(boot_version)
             if not welcome and not {"sendrompart", "listroms", "readwords"}.issubset(commands):
                 raise LinkError(f"Le catalogue sur {self.port.device} n’a pas confirmé le BricoNeo.")
 
@@ -550,16 +552,19 @@ class SerialLink:
     def idle(self):
         count = self.endpoint.in_waiting
         if not count:
-            return
+            return self.catalog_stale
         self.idle_buffer.extend(self.endpoint.read(min(count, 8192)))
         end = self.idle_buffer.rfind(b"\n")
         if end < 0 and len(self.idle_buffer) < 8192:
-            return
+            return self.catalog_stale
         end = end + 1 if end >= 0 else len(self.idle_buffer)
         text = without_prompt(readable(bytes(self.idle_buffer[:end])))
         del self.idle_buffer[:end]
         if text:
             self.log("usb", text)
+            if ROM_LOAD_NOTICE.search(text):
+                self.catalog_stale = True
+        return self.catalog_stale
 
     def _frame(self, timeout, echo="", ready=None, remote=False):
         """Wait for the prompt, or for the distinct SendROMPart upload marker."""
@@ -595,16 +600,25 @@ class SerialLink:
                         raise LinkError(without_prompt(body))
                 elif plain_ready or ANSI_PROMPT.search(raw[-80:]):
                     lines = without_prompt(body).splitlines()
+                    response_start = 0
                     if echo:
                         # Output preceding the echoed command is asynchronous console text.
-                        index = next(i for i, line in enumerate(lines) if line.strip() in (echo, "> " + echo))
-                        if index:
-                            self.log("usb", "\n".join(lines[:index]))
-                        lines = lines[index + 1:]
-                    return "\n".join(lines).strip("\n")
+                        response_start = 1 + next(i for i, line in enumerate(lines)
+                                                  if line.strip() in (echo, "> " + echo))
+                    result = "\n".join(lines[response_start:]).strip("\n")
+                    # The firmware can redraw its prompt while the echoed ? is still being typed.
+                    if echo == "?" and not (parse_catalog(result) or FIRMWARE_ERROR.search(result)):
+                        continue
+                    if ROM_LOAD_NOTICE.search(body):
+                        self.catalog_stale = True
+                    if response_start > 1:
+                        self.log("usb", "\n".join(lines[:response_start - 1]))
+                    return result
         partial = without_prompt(readable(raw))
         if partial:
             self.log("usb", partial)
+        if echo == "?":
+            raise LinkError("Le BricoNeo n’a pas rendu de catalogue exploitable après « ? ».")
         raise LinkError("Le BricoNeo n’a pas rendu l’invite dans le délai prévu.")
 
     def command(self, line, timeout=7.0, *, quiet=False):
@@ -616,19 +630,19 @@ class SerialLink:
             self.log("out", result)
         return result
 
-    def refresh(self):
+    def refresh(self, boot_version=""):
+        self.catalog_stale = False
         commands = parse_catalog(self.command("?", 9.0))
         if not commands:
             raise LinkError("La réponse à « ? » ne contient aucune commande BricoNeo reconnue.")
-        self.set_catalog(commands)
+        self.set_catalog(commands, boot_version)
         return commands
 
-    def set_catalog(self, commands):
+    def set_catalog(self, commands, boot_version=""):
         self.commands = commands
         version = commands.get("version")
         match = FORK_ROM_VERSION.search(version.description) if version and version.extension else None
-        if match:
-            self.rom = f"Brico68k {match[1]}"
+        self.rom = f"Brico68k {match[1]}" if match else boot_version
 
     def upload(self, image, data_port, progress):
         if data_port:
@@ -968,10 +982,11 @@ class BenchWorker(threading.Thread):
             except queue.Empty:
                 if self.link:
                     try:
-                        self.link.idle()
-                    except OSError as exc:
+                        if self.link.idle():
+                            self.refresh_catalog()
+                    except (OSError, LinkError) as exc:
                         self.disconnect()
-                        self.emit("fault", f"Liaison série interrompue. {exc}")
+                        self.emit("fault", f"Catalogue ou liaison série indisponible. {exc}")
                 continue
             if task is None:
                 self.disconnect()
@@ -982,7 +997,8 @@ class BenchWorker(threading.Thread):
                 self.disconnect()
                 self.emit("fault", str(exc))
             except (OSError, AtelierError) as exc:
-                if isinstance(exc, OSError) and task in (self.execute, self.upload, self.banks, self.bank_action, self.connect):
+                if isinstance(exc, OSError) and task in (self.execute, self.upload, self.banks, self.bank_action,
+                                                         self.connect, self.refresh_catalog):
                     self.disconnect()
                 self.emit("fault", str(exc))
             finally:
@@ -1033,6 +1049,11 @@ class BenchWorker(threading.Thread):
         if self.link is None:
             raise AtelierError("Reconnecte le COM console pour reprendre l’opération.")
         return self.link
+
+    def refresh_catalog(self):
+        self.require_link().refresh()
+        self.snapshot()
+        self.emit("message", "Catalogue des commandes actualisé.")
 
     def upload(self, image, force_console):
         link = self.require_link()
@@ -1259,9 +1280,7 @@ class BenchWorker(threading.Thread):
                 self.emit("active", line)
                 start = time.monotonic()
                 if name == "?":
-                    link.refresh()
-                    self.snapshot()
-                    self.emit("message", "Catalogue des commandes actualisé.")
+                    self.refresh_catalog()
                     continue
                 if name in {"loadbank", "storebank"}:
                     self.bank_action("LoadBank" if name == "loadbank" else "StoreBank", int(line.split()[1]))
@@ -1711,7 +1730,12 @@ class Atelier:
         box = self.panel(page)
         box.pack(fill="both", expand=True)
         self.label(box, "Dump de la ROM programme", face=self.h2).pack(anchor="w", padx=16, pady=(14, 8))
-        self.label(box, var=self.dump_status, color=MINT, face=self.small).pack(anchor="w", padx=16)
+        catalog_row = self.panel(box, outlined=False)
+        catalog_row.pack(fill="x", padx=16)
+        self.label(catalog_row, var=self.dump_status, color=MINT, face=self.small,
+                   wraplength=520, justify="left").pack(side="left", anchor="w")
+        self.cart_refresh_button = self.button(catalog_row, "Actualiser les commandes", self.refresh_cart_commands)
+        self.cart_refresh_button.pack(side="right", padx=(10, 0))
         probe = self.panel(box, outlined=False)
         probe.pack(fill="x", padx=16, pady=(10, 0))
         self.probe_button = self.button(probe, "Lire l’en-tête", self.probe_cart)
@@ -1887,17 +1911,26 @@ class Atelier:
         can_upload = ready and self.image and (self.port.device == "SIM" or self.data_port or "sendrompart" in self.catalog)
         self.upload_button.configure(state="normal" if can_upload else "disabled")
         self.list_banks_button.configure(state="normal" if ready and "listroms" in self.catalog else "disabled")
-        dump_available = connected and self.port.device != "SIM" and "cartdump" in self.catalog
+        console_connected = connected and self.port.device != "SIM"
+        dump_available = console_connected and "cartdump" in self.catalog
         has_mapper = dump_available and "cartbank" in self.catalog
         if connected and not has_mapper and self.profile_menu.current() > 0:
             self.profile_menu.current(0)
             self.select_banking_profile()
         self.profile_menu.configure(state="readonly" if idle and has_mapper else "disabled")
+        self.cart_refresh_button.configure(state="normal" if idle and console_connected else "disabled")
         self.probe_button.configure(state="normal" if idle and dump_available else "disabled")
         self.scan_cart_button.configure(state="normal" if idle and dump_available else "disabled")
         self.dump_button.configure(state="normal" if idle and dump_available else "disabled")
-        self.dump_status.set(f"{self.port.device} · CartDump disponible" if dump_available
-                             else "Branche le BricoNeo et charge la ROM Brico68k avec CartDump.")
+        if not console_connected:
+            dump_status = "Connecte le port BricoNeo Console pour lire la cartouche."
+        elif not idle:
+            dump_status = f"{self.port.device} · opération en cours"
+        elif dump_available:
+            dump_status = f"{self.port.device} · CartDump disponible"
+        else:
+            dump_status = f"{self.port.device} · CartDump absent. Actualise les commandes après le chargement de la ROM en RAM."
+        self.dump_status.set(dump_status)
         for button, name in self.bank_actions + self.quick_actions:
             button.configure(state="normal" if ready and (name in self.catalog or name == "?") else "disabled")
         self.send_button.configure(state="normal" if ready else "disabled")
@@ -2090,6 +2123,9 @@ class Atelier:
         if self.port and self.image:
             force = self.force_console.get() and "sendrompart" in self.catalog
             self.begin("Chargement de la ROM en RAM", self.worker.upload, self.image, force, operation="upload")
+
+    def refresh_cart_commands(self):
+        self.begin("Actualisation des commandes de la cartouche", self.worker.refresh_catalog)
 
     def probe_cart(self):
         if self.begin("Lecture de l’en-tête cartouche", self.worker.probe_cart):
