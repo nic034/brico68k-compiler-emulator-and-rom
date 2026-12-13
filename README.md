@@ -59,14 +59,19 @@ repository.
 
 BricoNeo Atelier controls a BricoNeo board over USB serial. The French-language GUI reads the
 extensions advertised by the active ROM, runs individual tests or a quick AES/MVS check, and
-exports the serial log. It requires Python 3.9 or newer with Tkinter and pySerial for hardware access.
+exports the serial log. It requires Python 3.9 or newer with Tkinter.
 
-On Windows, run these commands from the directory containing the script.
+On Windows, run this command from the directory containing the script.
 
 ```powershell
-py -m pip install pyserial
 py BricoNeo_Atelier.py
 ```
+
+Atelier installs pySerial in its per-user application directory during the first port scan if
+the module is missing. The first download needs an internet connection and runs in the background.
+If the installation fails, click **Rechercher** to try again. On Windows, enable Tcl/Tk in the
+Python installer. On Debian/Ubuntu, install `python3-tk` for the GUI and `python3-venv` if your
+Python has no pip.
 
 1. Select the BricoNeo console COM port and click **Connecter**.
 2. In **ROM et banques**, fetch this repository's `rom/ROM.BIO` or open a local image. Atelier verifies
@@ -75,7 +80,8 @@ py BricoNeo_Atelier.py
    or the console's `SendROMPart` command. Use **Écrire en flash** to save the active image to one of
    the four flash banks. The BricoNeo loads bank 0 at startup.
 
-Click **Démo** or pass `--demo` to try the interface with simulated diagnostics.
+Click **Démo** or pass `--demo` to try the interface with simulated diagnostics. Starting with
+`--demo` works offline and skips the installation.
 
 ### Cartridge program ROM dump
 

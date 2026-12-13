@@ -4,6 +4,11 @@ Newest first. Release notes used to be kept on Google Drive; they now live here 
 Upstream references stay the same unless stated: Aurelien34/Brico68k `52c1c92`,
 Aurelien34/Brico16Bits `5859d6b`.
 
+## 2026-12-13 - Atelier 1.5
+
+- Atelier installs pySerial automatically on the first port scan when needed. The GUI remains
+  responsive during installation, and `--demo` starts offline without downloading pySerial.
+
 ## 2026-12-13 - ROM 1.36-nic034-31 and Atelier 1.4
 
 - Added `CartDump` for the CPU-visible P1 and P2 ROM windows. It reads the cartridge vectors and
