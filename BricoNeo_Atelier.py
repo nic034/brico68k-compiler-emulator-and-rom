@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """BricoNeo Atelier | Console série et banc de diagnostic Neo Geo AES / MVS.
 
-Python 3.9+ avec Tkinter. Pour le matériel : python -m pip install pyserial
+Python 3.9+ avec Tkinter. pySerial s’installe automatiquement pour le matériel.
 Démarrage : python BricoNeo_Atelier.py [--demo]
 """
 
 import argparse
 import binascii
 import hashlib
+import importlib.util
 import json
+import os
 import queue
 import re
+import subprocess
 import sys
 import tempfile
 import threading
@@ -23,7 +26,8 @@ from datetime import datetime
 from pathlib import Path
 
 
-APP_VERSION = "1.4"
+APP_VERSION = "1.5"
+PYSERIAL_VERSION = "3.5"
 GITHUB_REPO = "nic034/brico68k-compiler-emulator-and-rom"
 ROM_BYTES = 128 * 1024
 ROM_MAGIC = b"BricoNeo"
@@ -157,13 +161,83 @@ class Port:
         return f"{self.device}   ·   {self.description}"
 
 
-def serial_modules():
-    try:
-        import serial
-        from serial.tools import list_ports
-    except ImportError as exc:
-        raise AtelierError("Installe pySerial avec python -m pip install pyserial.") from exc
+def serial_dependency_dir():
+    if sys.platform == "win32":
+        data = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    elif sys.platform == "darwin":
+        data = Path.home() / "Library" / "Application Support"
+    else:
+        data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    return data / "BricoNeo Atelier" / f"pyserial-{PYSERIAL_VERSION}"
+
+
+def run_dependency_command(command):
+    subprocess.run(command, check=True, capture_output=True, encoding="utf-8", errors="replace",
+                   timeout=90, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def install_pyserial(destination):
+    python = Path(sys.executable)
+    if sys.platform == "win32" and python.name.lower() == "pythonw.exe":
+        python = python.with_name("python.exe")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="install-", dir=destination.parent) as temp:
+        staging = Path(temp)
+        if importlib.util.find_spec("pip") is None:
+            venv = staging / "venv"
+            run_dependency_command([str(python), "-m", "venv", str(venv)])
+            python = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+        packages = staging / "packages"
+        run_dependency_command([
+            str(python), "-m", "pip", "--disable-pip-version-check", "--no-input", "install",
+            "--retries", "1", "--timeout", "10", "--only-binary=:all:", "--no-deps",
+            "--target", str(packages), f"pyserial=={PYSERIAL_VERSION}",
+        ])
+        try:
+            packages.rename(destination)
+        except OSError:
+            # Another launch may have finished the same installation first.
+            if not (destination / "serial" / "tools" / "list_ports.py").is_file():
+                raise
+
+
+def import_serial_modules():
+    import serial
+    from serial.tools import list_ports
+
+    if not callable(getattr(serial, "Serial", None)) or not callable(getattr(list_ports, "comports", None)):
+        raise ImportError("Le module serial ne fournit pas l’interface de pySerial.")
     return serial, list_ports
+
+
+def serial_modules(on_install=None):
+    destination = serial_dependency_dir()
+    package_path = str(destination)
+    if destination.is_dir() and package_path not in sys.path:
+        sys.path.insert(0, package_path)
+    try:
+        return import_serial_modules()
+    except ImportError:
+        pass
+
+    if on_install is not None:
+        on_install("Installation de pySerial pour les ports série…")
+    try:
+        install_pyserial(destination)
+        if package_path not in sys.path:
+            sys.path.insert(0, package_path)
+        # A failed import can leave the unrelated 'serial' package cached.
+        for name in tuple(sys.modules):
+            if name == "serial" or name.startswith("serial."):
+                sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+        return import_serial_modules()
+    except (ImportError, OSError, subprocess.SubprocessError) as exc:
+        detail = str(exc)
+        if isinstance(exc, subprocess.CalledProcessError):
+            detail = (exc.stderr or exc.stdout or detail).strip()
+        raise AtelierError("Installation de pySerial impossible. Vérifie la connexion, puis clique sur "
+                           f"Rechercher pour réessayer ou sur Démo.\n{detail}") from exc
 
 
 def serial_id(text):
@@ -191,8 +265,8 @@ def port_from_info(info):
                 location[:suffix.start()] if suffix else location)
 
 
-def discover_ports():
-    _, list_ports = serial_modules()
+def discover_ports(on_install=None):
+    _, list_ports = serial_modules(on_install)
     return tuple(port_from_info(info) for info in sorted(list_ports.comports())
                  if not info.device.startswith("/dev/tty.usbmodem"))
 
@@ -758,7 +832,7 @@ class BenchWorker(threading.Thread):
                 self.emit("done")
 
     def scan(self):
-        self.ports = discover_ports()
+        self.ports = discover_ports(lambda message: self.emit("message", message))
         self.emit("ports", self.ports)
         self.snapshot()
 
@@ -1867,7 +1941,8 @@ def main():
     parser.add_argument("--demo", action="store_true", help="ouvrir une session simulée sans carte")
     args = parser.parse_args()
     if tk is None:
-        parser.exit(1, "Tkinter est requis. Sur Debian/Ubuntu, installe python3-tk.\n")
+        parser.exit(1, "Tkinter est requis. Sous Windows, active l’option Tcl/Tk dans l’installateur Python. "
+                       "Sur Debian/Ubuntu, installe python3-tk.\n")
     try:
         root = tk.Tk()
     except tk.TclError as exc:
