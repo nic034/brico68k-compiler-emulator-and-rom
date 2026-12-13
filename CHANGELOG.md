@@ -4,6 +4,11 @@ Newest first. Release notes used to be kept on Google Drive; they now live here 
 Upstream references stay the same unless stated: Aurelien34/Brico68k `52c1c92`,
 Aurelien34/Brico16Bits `5859d6b`.
 
+## 2026-12-13 - Atelier 1.9
+
+- **Cartouche** shows a scrollable scan table with the CPU base address, sampled byte count,
+  SHA-256 prefix and matching samples for each window read.
+
 ## 2026-12-13 - Atelier 1.8
 
 - Refreshes the active ROM command list after a load announced by the USB drive or COM Data.

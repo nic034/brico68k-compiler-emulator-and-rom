@@ -25,9 +25,10 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Optional
 
 
-APP_VERSION = "1.8"
+APP_VERSION = "1.9"
 PYSERIAL_VERSION = "3.5"
 GITHUB_REPO = "nic034/brico68k-compiler-emulator-and-rom"
 ROM_BYTES = 128 * 1024
@@ -115,6 +116,15 @@ PVC_SCAN = {0x0268: 7, 0x0269: 7, 0x0271: 8}
 
 
 @dataclass(frozen=True)
+class CartSample:
+    address: int
+    size: int
+    sha256: str
+    bank: Optional[int] = None
+    same_as: Optional[int] = None
+
+
+@dataclass(frozen=True)
 class CartScan:
     ngh: int
     program_bytes: int
@@ -122,6 +132,7 @@ class CartScan:
     sampled_banks: int
     distinct_samples: int
     note: str
+    rows: tuple[CartSample, ...]
 
 
 class AtelierError(Exception):
@@ -1127,8 +1138,11 @@ class BenchWorker(threading.Thread):
     def scan_cart(self):
         link = self.require_cart_dump()
         ngh, program_bytes = self.read_cart_header(link)
+        rows = []
         for label, base in (("P1", 0), ("P2 visible", P2_BASE)):
-            digest = hashlib.sha256(self.sample_cart(link, base)).hexdigest()
+            data = self.sample_cart(link, base)
+            digest = hashlib.sha256(data).hexdigest()
+            rows.append(CartSample(base, len(data), digest))
             self.log("app", f"Scan {label} · SHA-256 des échantillons {digest}")
         profile_index, note = self.identify_banking(link, ngh)
         profile = BANKING_PROFILES[profile_index]
@@ -1142,14 +1156,16 @@ class BenchWorker(threading.Thread):
             if not profile.sma_id:
                 data += self.read_cart_block(link, P2_BASE + PVC_TAIL - 32, 32, selector | 1, profile.command)
             digest = hashlib.sha256(data).hexdigest()
-            previous = samples.setdefault(digest, bank)
-            label = f" · mêmes échantillons que la banque {previous}" if previous != bank else ""
+            previous = samples.get(digest)
+            samples.setdefault(digest, bank)
+            rows.append(CartSample(P2_BASE, len(data), digest, bank, previous))
+            label = f" · mêmes échantillons que la banque {previous}" if previous is not None else ""
             self.log("app", f"Scan P2 · banque {bank:02d} · {digest[:16]}{label}")
             self.emit("scan_progress", bank + 1, count)
         if self.cancel.is_set():
             self.emit("message", "Scan interrompu.")
             return
-        self.emit("cart_scan", CartScan(ngh, program_bytes, profile_index, count, len(samples), note))
+        self.emit("cart_scan", CartScan(ngh, program_bytes, profile_index, count, len(samples), note, tuple(rows)))
 
     def identify_banking(self, link, ngh):
         if "cartbank" not in link.commands:
@@ -1744,28 +1760,55 @@ class Atelier:
         self.scan_cart_button.pack(side="left", anchor="n", padx=(0, 10))
         self.label(probe, var=self.cart_header, color=MUTED, wraplength=500,
                    justify="left").pack(side="left", anchor="w")
-        fields = self.panel(box, WELL)
-        fields.pack(fill="x", padx=16, pady=14)
-        self.label(fields, "Profil P2", face=self.bold, bg=WELL).grid(row=0, column=0, sticky="w", padx=12, pady=8)
-        self.profile_menu = ttk.Combobox(fields, values=[profile.label for profile in BANKING_PROFILES],
-                                         state="readonly", width=35, font=self.body)
-        self.profile_menu.grid(row=0, column=1, columnspan=2, sticky="w", padx=10, pady=8)
+
+        body = self.panel(box, outlined=False)
+        body.pack(fill="both", expand=True, padx=16, pady=(12, 14))
+        body.columnconfigure(1, weight=1)
+        body.rowconfigure(0, weight=1)
+        settings = self.panel(body, WELL)
+        settings.grid(row=0, column=0, padx=(0, 10), sticky="nsew")
+        self.label(settings, "Profil P2", face=self.bold, bg=WELL).pack(anchor="w", padx=12, pady=(10, 4))
+        self.profile_menu = ttk.Combobox(settings, values=[profile.label for profile in BANKING_PROFILES],
+                                         state="readonly", width=31, font=self.body)
+        self.profile_menu.pack(fill="x", padx=12, pady=(0, 10))
         self.profile_menu.current(0)
         self.profile_menu.bind("<<ComboboxSelected>>", self.select_banking_profile)
-        for row, (label, var, help_text) in enumerate((
-                ("P1 (Kio)", self.dump_p1, "Fenêtre fixe · 0 pour ignorer P1"),
-                ("P2 (Kio)", self.dump_p2, "Fenêtre visible · 0 pour ignorer P2"),
-                ("Banques P2", self.dump_banks, "0 = fenêtre visible en mode standard · 1 et plus = sélection de banques")), start=1):
-            self.label(fields, label, face=self.bold, bg=WELL).grid(row=row, column=0, sticky="w", padx=12, pady=8)
-            self.entry(fields, var, width=8).grid(row=row, column=1, sticky="w", padx=10, pady=8)
-            self.label(fields, help_text, bg=WELL, color=MUTED, wraplength=410,
-                       justify="left").grid(row=row, column=2, sticky="w", padx=12)
-        self.label(box, "Choisis le profil d’après la révision du PCB. La lecture avec sélection revient à la banque 0 après chaque bloc.",
-                   color=MUTED, wraplength=650, justify="left").pack(anchor="w", padx=16, pady=(0, 7))
-        self.label(box, "C, S, M1 et V nécessitent un lecteur connecté à leurs bus sur la cartouche.",
-                   color=MUTED, wraplength=650, justify="left").pack(anchor="w", padx=16, pady=(0, 14))
-        self.dump_button = self.button(box, "Dumper la cartouche…", self.dump_cart, accent=True)
-        self.dump_button.pack(anchor="w", padx=16, pady=(0, 14))
+        fields = self.panel(settings, WELL, False)
+        fields.pack(fill="x", padx=12)
+        for column, (label, var) in enumerate((("P1 (Kio)", self.dump_p1), ("P2 (Kio)", self.dump_p2),
+                                               ("Banques P2", self.dump_banks))):
+            self.label(fields, label, face=self.small, bg=WELL).grid(row=0, column=column, sticky="w", padx=(0, 8))
+            self.entry(fields, var, width=7).grid(row=1, column=column, sticky="w", padx=(0, 8), pady=(3, 0))
+        self.label(settings, "0 Kio ignore la zone. En mode standard, 0 banque lit la fenêtre P2 active.",
+                   bg=WELL, color=MUTED, face=self.small, wraplength=250,
+                   justify="left").pack(anchor="w", padx=12, pady=(8, 10))
+        self.dump_button = self.button(settings, "Dumper la cartouche…", self.dump_cart, accent=True)
+        self.dump_button.pack(anchor="w", padx=12, pady=(0, 10))
+        self.label(settings, "Choisis le profil d’après la révision du PCB. La lecture revient à la banque 0 après chaque sélection.",
+                   bg=WELL, color=MUTED, face=self.small, wraplength=250,
+                   justify="left").pack(anchor="w", padx=12, pady=(0, 8))
+
+        results = self.panel(body)
+        results.grid(row=0, column=1, sticky="nsew")
+        self.label(results, "Résultats du scan", face=self.h3).pack(anchor="w", padx=10, pady=(8, 6))
+        table = self.panel(results, WELL, False)
+        table.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+        table.columnconfigure(0, weight=1)
+        table.rowconfigure(0, weight=1)
+        self.cart_scan_table = ttk.Treeview(table, columns=("zone", "address", "bytes", "digest", "duplicate"),
+                                            show="headings", selectmode="browse", height=4)
+        for key, title, width, minimum in (("zone", "Zone", 86, 74), ("address", "Base CPU", 85, 72),
+                                            ("bytes", "Octets lus", 81, 69), ("digest", "SHA-256 (extrait)", 166, 145),
+                                            ("duplicate", "Mêmes échantillons", 158, 130)):
+            self.cart_scan_table.heading(key, text=title, anchor="w")
+            self.cart_scan_table.column(key, width=width, minwidth=minimum, anchor="w")
+        self.cart_scan_table.tag_configure("duplicate", foreground=AMBER)
+        vertical = ttk.Scrollbar(table, orient="vertical", command=self.cart_scan_table.yview)
+        horizontal = ttk.Scrollbar(table, orient="horizontal", command=self.cart_scan_table.xview)
+        self.cart_scan_table.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        self.cart_scan_table.grid(row=0, column=0, sticky="nsew")
+        vertical.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
 
     def build_console(self, page):
         box = self.panel(page)
@@ -1994,6 +2037,7 @@ class Atelier:
                 self.set_result(*args)
             elif kind == "clear_results":
                 self.results.clear()
+                self.clear_cart_scan()
                 self.populate_tests()
             elif kind == "progress":
                 sent, total = args
@@ -2049,7 +2093,7 @@ class Atelier:
             for item in self.bank_status:
                 item.set("—")
         if changed or changed_catalog:
-            self.cart_header.set("")
+            self.clear_cart_scan()
         self.transfer_label()
         if changed or changed_catalog:
             self.populate_tests()
@@ -2129,13 +2173,25 @@ class Atelier:
 
     def probe_cart(self):
         if self.begin("Lecture de l’en-tête cartouche", self.worker.probe_cart):
-            self.cart_header.set("")
+            self.clear_cart_scan()
 
     def scan_cart(self):
         if self.begin("Scan P1/P2 par le COM console", self.worker.scan_cart, operation="cart_scan"):
-            self.cart_header.set("")
+            self.clear_cart_scan()
+
+    def clear_cart_scan(self):
+        self.cart_header.set("")
+        self.cart_scan_table.delete(*self.cart_scan_table.get_children())
 
     def set_cart_scan(self, result):
+        for row in result.rows:
+            if row.bank is None:
+                zone = "P1 fixe" if row.address == 0 else "P2 visible"
+            else:
+                zone = f"P2 · {row.bank:02d}"
+            duplicate = "—" if row.same_as is None else f"Banque {row.same_as:02d}"
+            self.cart_scan_table.insert("", "end", values=(zone, f"${row.address:06X}", row.size, row.sha256[:16], duplicate),
+                                        tags=() if row.same_as is None else ("duplicate",))
         self.profile_menu.current(0)
         self.set_cart_header(result.ngh, result.program_bytes)
         self.profile_menu.current(result.profile_index)
@@ -2144,7 +2200,7 @@ class Atelier:
         if result.sampled_banks:
             detail += f" {result.sampled_banks} fenêtres P2 · {result.distinct_samples} signatures d’échantillons distinctes."
         self.cart_header.set(f"NGH ${result.ngh:04X} · taille P déclarée ${result.program_bytes:08X}\n{detail}")
-        self.status.set("Scan terminé · résultats dans le journal série.")
+        self.status.set("Scan terminé · résultats dans l’onglet Cartouche.")
 
     def set_cart_header(self, ngh, program_bytes):
         summary = f"NGH ${ngh:04X} · taille P déclarée ${program_bytes:08X}"

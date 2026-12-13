@@ -291,6 +291,8 @@ def test_sma_pvc(full=False):
         if case:
             register, order, second, last = case
             offsets = {0: 0, 1: second, profile.max_banks - 1: last}
+            if profile.sma_id == 3:  # Garou AES maps this pair to the same offset.
+                offsets[profile.max_banks - 2] = last
 
         def mapped_read(address):
             if not 0x200000 <= address < 0x300000:
@@ -373,6 +375,8 @@ def test_sma_pvc(full=False):
         register, order, second, last = case
         for bank in range(profile.max_banks):
             offset = {0: 0, 1: second, profile.max_banks - 1: last}.get(bank, bank * 0x800)
+            if profile.sma_id == 3 and bank == profile.max_banks - 2:
+                offset = last
             value = sum(((bank >> n) & 1) << bit for n, bit in enumerate(reversed(order)))
             assert read(host, 0x200084, 8, selector | bank) == data[offset + 0x84:offset + 0x8C]
             assert fixture.writes[-2:] == [(register, value), (register, 0)] and fixture.base == 0
@@ -415,6 +419,12 @@ def test_sma_pvc(full=False):
             result, = (args[0] for kind, args in worker.events.queue if kind == "cart_scan")
             assert (result.ngh, result.profile_index, result.sampled_banks) == (ngh, index, profile.max_banks)
             assert result.distinct_samples > 1 and fixture.base == 0 and not fixture.prng_reads
+            assert [(row.address, row.bank) for row in result.rows[:2]] == [(0, None), (0x200000, None)]
+            assert [row.bank for row in result.rows[2:]] == list(range(profile.max_banks))
+            assert all(row.size == (96 if case else 128) and len(row.sha256) == 64 for row in result.rows[2:])
+            if profile.sma_id == 3:
+                assert result.rows[-1].same_as == profile.max_banks - 2
+                assert result.rows[-1].sha256 == result.rows[-2].sha256
         standard = emu.Core()
         standard.load(ROM)
         standard.load_cart("test")
@@ -425,6 +435,7 @@ def test_sma_pvc(full=False):
         worker.scan_cart()
         kind, args = tuple(worker.events.queue)[-1]
         assert kind == "cart_scan" and args[0].profile_index == 0 and args[0].sampled_banks == 0
+        assert [(row.address, row.bank, row.size) for row in args[0].rows] == [(0, None, 96), (0x200000, None, 96)]
         assert standard.lib.neo_cart_writes() == 0
         print("Serial scan: six SMA variants and both PVC presets detected, unknown PCB read without writes")
 

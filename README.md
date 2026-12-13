@@ -102,8 +102,9 @@ Click **Scanner P1/P2** to sample the fixed and currently mapped windows over th
 BricoNeo console COM port. With `CartBank` available, the scan combines the NGH, the
 SMA ID register where applicable, and changes in ROM data when switching banks. It
 proposes the matching SMA or PVC profile when the tests agree and samples each window
-in that profile. The journal reports identical samples, which the full dump can then
-compare byte for byte. The scan leaves an unidentified board in the visible-window
+in that profile. The **Résultats du scan** table lists the windows read, their base
+addresses, sampled byte counts, SHA-256 prefixes and matching samples. The full dump
+compares complete banks. The scan leaves an unidentified board in the visible-window
 mode and uses the header for size hints.
 
 Choose **Profil P2** in **Cartouche**. In the standard profile, use 0 for the currently
