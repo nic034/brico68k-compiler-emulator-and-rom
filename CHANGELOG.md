@@ -4,6 +4,12 @@ Newest first. Release notes used to be kept on Google Drive; they now live here 
 Upstream references stay the same unless stated: Aurelien34/Brico68k `52c1c92`,
 Aurelien34/Brico16Bits `5859d6b`.
 
+## 2026-12-13 - Atelier 1.6
+
+- Identifies BricoNeo Console and Data ports on Windows when usbser only provides generic names.
+- Accepts plain prompts and recovers when the startup banner was missed. The session displays
+  the firmware build and the active ROM fork version when the console provides them.
+
 ## 2026-12-13 - Atelier 1.5
 
 - Atelier installs pySerial automatically on the first port scan when needed. The GUI remains

@@ -73,7 +73,9 @@ If the installation fails, click **Rechercher** to try again. On Windows, enable
 Python installer. On Debian/Ubuntu, install `python3-tk` for the GUI and `python3-venv` if your
 Python has no pip.
 
-1. Select the BricoNeo console COM port and click **Connecter**.
+1. Select **BricoNeo Console** and click **Connecter**. Close any terminal using that COM port
+   first. Atelier can recognise the Console and Data interfaces even when Windows lists both
+   under a generic USB serial name.
 2. In **ROM et banques**, fetch this repository's `rom/ROM.BIO` or open a local image. Atelier verifies
    the GitHub download against `ROM.BIO.sha256` from the same commit.
 3. Click **Charger la ROM en RAM**. Atelier uses the BricoNeo Data COM port when it can identify it,
